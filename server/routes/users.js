@@ -1,7 +1,8 @@
 "use strict";
 // 账号：登录、当前用户、改密码、员工增删改、岗位列表、操作日志。
 const express = require("express");
-const { db, uid, getSetting } = require("../db");
+const { db, uid, getSetting, setSetting } = require("../db");
+const { AUTH_TREE, ALL_IDS, PARENT_OF } = require("../auth_tree");
 const A = require("../auth");
 const { logOp } = require("../oplog");
 const { notifyUsers } = require("../notify");
@@ -14,7 +15,10 @@ wrapAsync(router, ["get", "post", "put", "patch", "delete", "all"]);
 // 给 user 附上岗位中文名和管理权限（前端据此显示入口，岗位名单只在后端维护一份）
 async function userPublicFull(u) {
   const roles = await getSetting("roles", []);
-  return Object.assign(A.userPublic(u), { roleLabel: roleLabelWith(roles, u.role), canManage: A.isManager(u) });
+  return Object.assign(A.userPublic(u), {
+    roleLabel: roleLabelWith(roles, u.role), canManage: A.isManager(u), readOnly: A.isReadOnly(u),
+    auths: A.authsOf(u), deptId: u.dept_id || null
+  });
 }
 
 router.get("/me", A.authRequired, async (req, res) => res.json({ user: await userPublicFull(req.user) }));
@@ -38,33 +42,149 @@ router.post("/login", async (req, res) => {
 });
 
 /* ---------------- 员工管理 ---------------- */
-router.get("/users", A.authRequired, A.managerRequired, async (req, res) => {
-  const roles = await getSetting("roles", []);
-  const list = await db.prepare("SELECT * FROM users WHERE deleted = 0 ORDER BY created_at DESC").all();
+// status=left 是离职名单（软删的那批），默认只给在职的
+router.get("/users", A.authRequired, async (req, res) => {
+  const deleted = req.query.status === "left" ? 1 : 0;
+  const [roles, list, depts] = await Promise.all([
+    getSetting("roles", []),
+    db.prepare("SELECT * FROM users WHERE deleted = ? ORDER BY created_at DESC").all(deleted),
+    db.prepare("SELECT id, name FROM jj_depts").all()
+  ]);
+  const deptName = Object.fromEntries(depts.map((d) => [d.id, d.name]));
   res.json({
-    users: list.map((u) => Object.assign(A.userPublic(u), { roleLabel: roleLabelWith(roles, u.role), createdAt: u.created_at }))
+    users: list.map((u) => Object.assign(A.userPublic(u), {
+      roleLabel: roleLabelWith(roles, u.role), createdAt: u.created_at,
+      deptId: u.dept_id || null, deptName: u.dept_id ? (deptName[u.dept_id] || "") : ""
+    }))
   });
 });
 
-// 可选职位列表（不含管理员），设置里没有 worker 才补，避免重复
-router.get("/roles", A.authRequired, A.managerRequired, async (req, res) => {
+/* ---------------- 岗位与权限 ---------------- */
+// 岗位列表：带上每个岗位在用的人数和勾了几个权限点，内置岗位不给删
+const BUILTIN_ROLES = new Set(["admin", "worker"]);
+router.get("/roles", A.authRequired, async (req, res) => {
   const saved = (await getSetting("roles", [])).map((r) => ({ k: r.k, label: r.label }));
   const roles = saved.some((r) => r.k === "worker")
     ? saved : [{ k: "worker", label: "计件工" }].concat(saved);
-  res.json({ roles });
+  const counts = await db.prepare("SELECT role, COUNT(*) AS n FROM users WHERE deleted=0 GROUP BY role").all();
+  const nOf = Object.fromEntries(counts.map((c) => [c.role, Number(c.n) || 0]));
+  const auth = (await getSetting("role_auth", {})) || {};
+  res.json({
+    roles: roles.map((r) => Object.assign({}, r, {
+      userCount: nOf[r.k] || 0,
+      authCount: r.k === "admin" ? ALL_IDS.length : (auth[r.k] || []).length,
+      builtin: BUILTIN_ROLES.has(r.k)
+    }))
+  });
+});
+
+// 权限树 + 某个岗位已勾的权限点（弹窗一次拿齐）
+router.get("/auth-tree", A.authRequired, async (req, res) => {
+  const roleKey = String(req.query.role || "");
+  const auth = (await getSetting("role_auth", {})) || {};
+  res.json({ tree: AUTH_TREE, checked: roleKey === "admin" ? ALL_IDS : (auth[roleKey] || []) });
+});
+
+router.post("/roles", A.authRequired, async (req, res) => {
+  const { label } = req.body || {};
+  const name = String(label || "").trim();
+  if (!name) return res.status(400).json({ error: "请填写岗位名称" });
+  const roles = await getSetting("roles", []);
+  if (roles.some((r) => r.label === name)) return res.status(400).json({ error: "已经有同名岗位了" });
+  const k = "r" + Date.now().toString(36);
+  await setSetting("roles", roles.concat([{ k, label: name }]));
+  await logOp(req.user.id, `新增岗位：${name}`, "staff");
+  res.json({ role: { k, label: name } });
+});
+
+router.delete("/roles/:k", A.authRequired, async (req, res) => {
+  const k = req.params.k;
+  if (BUILTIN_ROLES.has(k)) return res.status(400).json({ error: "内置岗位不能删除" });
+  const used = await db.prepare("SELECT COUNT(*) AS n FROM users WHERE role=? AND deleted=0").get(k);
+  if (used && Number(used.n) > 0) return res.status(400).json({ error: `还有 ${used.n} 个人在这个岗位上，先把他们调走` });
+  const roles = await getSetting("roles", []);
+  const gone = roles.find((r) => r.k === k);
+  if (!gone) return res.status(404).json({ error: "岗位不存在" });
+  await setSetting("roles", roles.filter((r) => r.k !== k));
+  const auth = (await getSetting("role_auth", {})) || {};
+  delete auth[k];
+  await setSetting("role_auth", auth);
+  await A.reloadRoleAuth();
+  await logOp(req.user.id, `删除岗位：${gone.label}`, "staff");
+  res.json({ ok: true });
+});
+
+// 授权：整份覆盖这个岗位勾中的权限点。勾了子节点就自动带上父节点，
+// 否则这人看不到那个模块，却"有权限改"，是个讲不通的状态。
+router.post("/roles/:k/auth", A.authRequired, async (req, res) => {
+  const k = req.params.k;
+  if (k === "admin") return res.status(400).json({ error: "管理员本来就有全部权限，不用授权" });
+  const roles = await getSetting("roles", []);
+  if (!roles.some((r) => r.k === k)) return res.status(404).json({ error: "岗位不存在" });
+  const want = new Set((Array.isArray(req.body && req.body.authIds) ? req.body.authIds : []).filter((id) => ALL_IDS.includes(id)));
+  want.forEach((id) => { if (PARENT_OF[id]) want.add(PARENT_OF[id]); });
+  const auth = (await getSetting("role_auth", {})) || {};
+  auth[k] = ALL_IDS.filter((id) => want.has(id));   // 按树的顺序存，读出来稳定
+  await setSetting("role_auth", auth);
+  await A.reloadRoleAuth();
+  await logOp(req.user.id, `设置岗位权限：${(roles.find((r) => r.k === k) || {}).label}（${auth[k].length} 项）`, "staff");
+  res.json({ authIds: auth[k] });
+});
+
+/* ---------------- 部门 ---------------- */
+router.get("/depts", A.authRequired, async (req, res) => {
+  const [list, counts] = await Promise.all([
+    db.prepare("SELECT * FROM jj_depts ORDER BY created_at").all(),
+    db.prepare("SELECT dept_id, COUNT(*) AS n FROM users WHERE deleted=0 AND dept_id IS NOT NULL GROUP BY dept_id").all()
+  ]);
+  const nOf = Object.fromEntries(counts.map((c) => [c.dept_id, Number(c.n) || 0]));
+  res.json({ depts: list.map((d) => Object.assign({}, d, { userCount: nOf[d.id] || 0 })) });
+});
+
+router.post("/depts", A.authRequired, async (req, res) => {
+  const name = String((req.body || {}).name || "").trim();
+  if (!name) return res.status(400).json({ error: "请填写部门名称" });
+  const dup = await db.prepare("SELECT id FROM jj_depts WHERE name=?").get(name);
+  if (dup) return res.status(400).json({ error: "已经有同名部门了" });
+  const id = uid();
+  await db.prepare("INSERT INTO jj_depts(id,name,created_at) VALUES(?,?,?)").run(id, name, Date.now());
+  await logOp(req.user.id, `新增部门：${name}`, "staff");
+  res.json({ dept: { id, name } });
+});
+
+router.patch("/depts/:id", A.authRequired, async (req, res) => {
+  const d = await db.prepare("SELECT * FROM jj_depts WHERE id=?").get(req.params.id);
+  if (!d) return res.status(404).json({ error: "部门不存在" });
+  const name = String((req.body || {}).name || "").trim();
+  if (!name) return res.status(400).json({ error: "请填写部门名称" });
+  const dup = await db.prepare("SELECT id FROM jj_depts WHERE name=? AND id<>?").get(name, d.id);
+  if (dup) return res.status(400).json({ error: "已经有同名部门了" });
+  await db.prepare("UPDATE jj_depts SET name=? WHERE id=?").run(name, d.id);
+  await logOp(req.user.id, `部门改名：${d.name} → ${name}`, "staff");
+  res.json({ dept: { id: d.id, name } });
+});
+
+// 删部门不删人：把这个部门的人置空，让管理员重新分配
+router.delete("/depts/:id", A.authRequired, async (req, res) => {
+  const d = await db.prepare("SELECT * FROM jj_depts WHERE id=?").get(req.params.id);
+  if (!d) return res.status(404).json({ error: "部门不存在" });
+  await db.prepare("UPDATE users SET dept_id=NULL WHERE dept_id=?").run(d.id);
+  await db.prepare("DELETE FROM jj_depts WHERE id=?").run(d.id);
+  await logOp(req.user.id, `删除部门：${d.name}`, "staff");
+  res.json({ ok: true });
 });
 
 // 管理员手动建号，初始密码默认 123456
 router.post("/users", A.authRequired, A.managerRequired, async (req, res) => {
-  const { name, phone, role, password } = req.body || {};
+  const { name, phone, role, password, deptId } = req.body || {};
   if (!name || !phone) return res.status(400).json({ error: "请填写姓名和手机号" });
   const phoneT = String(phone).trim();
   const exists = await db.prepare("SELECT id FROM users WHERE phone = ? AND deleted = 0").get(phoneT);
   if (exists) return res.status(400).json({ error: "该手机号已存在账号" });
   const id = uid();
-  await db.prepare("INSERT INTO users(id,name,phone,password_hash,role,deleted,created_at) VALUES(?,?,?,?,?,0,?)")
-    .run(id, String(name).trim(), phoneT, A.hashPassword(password || "123456"), role || "worker", Date.now());
-  await logOp(req.user.id, `手动添加员工：${String(name).trim()}（${phoneT}）`);
+  await db.prepare("INSERT INTO users(id,name,phone,password_hash,role,dept_id,deleted,created_at) VALUES(?,?,?,?,?,?,0,?)")
+    .run(id, String(name).trim(), phoneT, A.hashPassword(password || "123456"), role || "worker", deptId || null, Date.now());
+  await logOp(req.user.id, `手动添加员工：${String(name).trim()}（${phoneT}）`, "staff");
   res.json({ user: A.userPublic(await A.userById(id)) });
 });
 
@@ -74,14 +194,15 @@ router.post("/users/:id/reset-password", A.authRequired, A.managerRequired, asyn
   if (!u || u.deleted) return res.status(404).json({ error: "员工不存在" });
   const { password } = req.body || {};
   await db.prepare("UPDATE users SET password_hash=? WHERE id=?").run(A.hashPassword(password || "123456"), u.id);
-  await logOp(req.user.id, `重置员工密码：${u.name}（${u.phone}）`);
+  await logOp(req.user.id, `重置员工密码：${u.name}（${u.phone}）`, "staff");
   res.json({ ok: true });
 });
 
 router.patch("/users/:id", A.authRequired, A.managerRequired, async (req, res) => {
   const u = await A.userById(req.params.id);
   if (!u || u.deleted) return res.status(404).json({ error: "员工不存在" });
-  const { name, phone, role } = req.body || {};
+  const { name, phone, role, deptId } = req.body || {};
+  if (deptId !== undefined) await db.prepare("UPDATE users SET dept_id=? WHERE id=?").run(deptId || null, u.id);
   if (name !== undefined) await db.prepare("UPDATE users SET name=? WHERE id=?").run(String(name).trim(), u.id);
   if (phone !== undefined && String(phone).trim()) {
     const dup = await db.prepare("SELECT id FROM users WHERE phone=? AND id<>? AND deleted=0").get(String(phone).trim(), u.id);
@@ -96,22 +217,57 @@ router.patch("/users/:id", A.authRequired, A.managerRequired, async (req, res) =
   res.json({ user: A.userPublic(await A.userById(u.id)) });
 });
 
+// 复职：把软删标记去掉。手机号在他离职后被新账号占了就不能恢复，否则两条记录同号登不进去
+router.post("/users/:id/restore", A.authRequired, A.managerRequired, async (req, res) => {
+  const u = await A.userById(req.params.id);
+  if (!u) return res.status(404).json({ error: "员工不存在" });
+  if (!u.deleted) return res.status(400).json({ error: "该员工在职中" });
+  const dup = await db.prepare("SELECT id FROM users WHERE phone=? AND id<>? AND deleted=0").get(u.phone, u.id);
+  if (dup) return res.status(400).json({ error: "手机号已被别的账号占用，先改掉再复职" });
+  await db.prepare("UPDATE users SET deleted=0 WHERE id=?").run(u.id);
+  await logOp(req.user.id, `员工复职：${u.name}（${u.phone}）`, "staff");
+  res.json({ ok: true });
+});
+
 router.delete("/users/:id", A.authRequired, A.managerRequired, async (req, res) => {
   const u = await A.userById(req.params.id);
   if (!u || u.deleted) return res.status(404).json({ error: "员工不存在" });
   await db.prepare("UPDATE users SET deleted=1 WHERE id=?").run(u.id);
-  await logOp(req.user.id, `删除员工：${u.name}（${u.phone}）`);
+  await logOp(req.user.id, `删除员工：${u.name}（${u.phone}）`, "staff");
   res.json({ ok: true });
 });
 
 /* ---------------- 操作记录 / 全员扫菲记录 ---------------- */
-router.get("/operations", A.authRequired, A.managerRequired, async (req, res) => {
-  const rows = await db.prepare(`
-    SELECT l.*, u.name AS user_name FROM jj_operation_log l
-    LEFT JOIN users u ON u.id = l.user_id
-    ORDER BY l.created_at DESC LIMIT 100
-  `).all();
-  res.json({ logs: rows });
+// 操作记录：按场景/关键词/时间筛，分页。场景名直接取权限树，不另维护一份对照表。
+const OP_PAGE_SIZE = 50;
+const SCENE_NAME = Object.fromEntries(AUTH_TREE.map((n) => [n.id, n.name]));
+const OP_SCENES = ["styles", "cut", "prod", "pay", "staff", "tpl"];
+
+router.get("/operations", A.authRequired, async (req, res) => {
+  const { scene, kw, from, to } = req.query;
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const where = [], args = [];
+  if (scene && OP_SCENES.includes(scene)) { where.push("l.scene = ?"); args.push(scene); }
+  if (kw && String(kw).trim()) {
+    const like = "%" + String(kw).trim() + "%";
+    where.push("(l.action LIKE ? OR u.name LIKE ?)"); args.push(like, like);
+  }
+  // from/to 是 YYYY-MM-DD，to 当天也要算进去，所以取到第二天零点
+  if (from) { where.push("l.created_at >= ?"); args.push(new Date(from + "T00:00:00").getTime()); }
+  if (to) { where.push("l.created_at < ?"); args.push(new Date(to + "T00:00:00").getTime() + 86400000); }
+  const cond = where.length ? "WHERE " + where.join(" AND ") : "";
+  const FROM = "FROM jj_operation_log l LEFT JOIN users u ON u.id = l.user_id " + cond;
+
+  const [cnt, rows] = await Promise.all([
+    db.prepare("SELECT COUNT(*) AS n " + FROM).get(...args),
+    db.prepare("SELECT l.*, u.name AS user_name " + FROM +
+      " ORDER BY l.created_at DESC LIMIT ? OFFSET ?").all(...args, OP_PAGE_SIZE, (page - 1) * OP_PAGE_SIZE)
+  ]);
+  res.json({
+    logs: rows.map((r) => Object.assign(r, { sceneName: SCENE_NAME[r.scene] || "其他" })),
+    total: Number(cnt && cnt.n) || 0, page, pageSize: OP_PAGE_SIZE,
+    scenes: OP_SCENES.map((k) => ({ k, label: SCENE_NAME[k] }))
+  });
 });
 
 module.exports = router;

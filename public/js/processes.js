@@ -20,6 +20,12 @@ function vProcesses() {
   const editing = state.tplEditing;   // 正在编辑/新建的模板：{ id, name } 或 null
 
   if (editing) {
+    if (!can("tpl.edit")) return `<section class="group"><div class="card">
+        <div class="field row"><span>模板名称</span><span>${esc(editing.name || "")}</span></div>
+      </div></section>
+      ${procEditorHtml()}
+      <section class="group"><div class="btn-row" style="padding-left:0;padding-right:0">
+        <button class="btn ghost block" onclick="A.tplCancel()">返回</button></div></section>`;
     return `<section class="group"><div class="card">
         <label class="field"><span>模板名称<span class="req">*</span></span>
           <input class="in" id="tpl-name" value="${esc(editing.name || "")}"
@@ -31,34 +37,42 @@ function vProcesses() {
         <button class="btn ghost block" onclick="A.tplCancel()">取消</button></div></section>`;
   }
 
+  const PRICE_MODES = { default: "默认单价", size: "分码单价", role: "分岗位单价" };
+  const ed = can("tpl.edit");
   const totalProcs = (list || []).reduce((n, t) => n + t.items.length, 0);
-  return `<section class="group"><div class="sum-bar">
+  const head = `<section class="group"><div class="sum-bar">
       <div class="sum-item"><div class="sum-num num">${(list || []).length}</div><div class="sum-label">模板数量</div></div>
       <div class="sum-item"><div class="sum-num num">${totalProcs}</div><div class="sum-label">工序总数</div></div>
     </div></section>
+    ${ed ? `<section class="group"><div class="btn-row" style="padding-left:0;padding-right:0">
+      <button class="btn" onclick="A.tplNew()">创建模板</button></div></section>` : ""}`;
+  if (list === null) return head + skeletonHtml(3);
+  if (!list.length) return head + `<section class="group"><div class="card">${
+    emptyHtml("还没有工序模板。把常用的一整套工序存成模板，建款式时「选择模板」一键套用。", "processes")}</div></section>`;
 
-  ${list === null ? skeletonHtml(3)
-    : list.length ? list.map((t) => {
-      const total = t.items.reduce((n, it) => n + (Number(it.unitPrice) || 0), 0);
-      return `<section class="group"><div class="card tpl-card">
-        <button class="tpl-head w-row" onclick="A.tplEdit('${t.id}')">
-          <div class="row-main">
-            <div class="row-label">${esc(t.name)}</div>
-            <div class="row-sub">${t.items.length} 道工序 · 工价合计 <span class="num">${num(total)}</span> 元</div>
-            <div class="tpl-procs">${t.items.slice(0, 6).map((it) =>
-              `<span class="tag">${esc(it.name)}</span>`).join("")}${
-              t.items.length > 6 ? `<span class="tag">…</span>` : ""}</div>
-          </div><span class="chev">›</span></button>
-        <div class="sc-acts">
-          <button onclick="A.tplEdit('${t.id}')">编辑</button>
-          <button onclick="A.tplDelete('${t.id}')">删除</button>
-        </div>
-      </div></section>`;
-    }).join("")
-    : `<section class="group"><div class="card">${emptyHtml("还没有工序模板。把常用的一整套工序存成模板，建款式时「选择模板」一键套用。", "processes")}</div></section>`}
-
-  <section class="group"><div class="btn-row" style="padding-left:0;padding-right:0">
-    <button class="btn block" onclick="A.tplNew()">新建工序模板</button></div></section>`;
+  const COLS = ["序号", "模板名称", "模板模式", "工序数", "工价合计(元)", "操作"];
+  const row = (t, i) => {
+    const total = t.items.reduce((n, it) => n + (Number(it.unitPrice) || 0), 0);
+    const mode = PRICE_MODES[(t.items[0] && t.items[0].priceMode) || "default"] || "默认单价";
+    return `<tr>
+      <td class="num">${i + 1}</td>
+      <td>${esc(t.name)}${t.isDefault ? ` <span class="tag ok">默认</span>` : ""}</td>
+      <td>${esc(mode)}</td>
+      <td class="num">${num(t.items.length)}</td>
+      <td class="num">${num(total)}</td>
+      <td class="pay-ops">
+        <button class="act-btn ghost" onclick="A.tplEdit('${t.id}')">${ed ? "编辑" : "查看"}</button>
+        ${ed && !t.isDefault ? `<button class="act-btn ghost" onclick="A.tplSetDefault('${t.id}')">默认</button>` : ""}
+        ${ed ? `<button class="act-btn danger ghost" onclick="A.tplDelete('${t.id}')">删除</button>` : ""}
+      </td></tr>`;
+  };
+  return head + `<section class="group">
+    <div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl">
+      <thead><tr>${COLS.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+      <tbody>${list.map(row).join("")}</tbody>
+    </table></div></div>
+    <div class="row-sub" style="padding:10px 14px 0">设为「默认」的模板，建款式点「选择模板」时排在最前面。</div>
+  </section>`;
 }
 
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
@@ -94,13 +108,15 @@ Object.assign(A, {
     if (!items.length) return toast("至少要有一道工序");
     const cur = state.tplEditing;
     try {
-      // 后端没有"改模板"的接口，编辑就是删旧建新——模板是一坨值，没有需要保留的引用关系
-      if (cur.id) await api("DELETE", "/process-templates/" + cur.id);
-      await api("POST", "/process-templates", { name, items });
+      if (cur.id) await api("PUT", "/process-templates/" + cur.id, { name, items });
+      else await api("POST", "/process-templates", { name, items });
       state.tplEditing = null; state.pe = null; formSnap.base = null;
       await loadView("processes"); render();
       toast(cur.id ? "模板已保存" : "模板已创建");
     } catch (e) { toast((e && e.error) || "保存失败"); }
+  },
+  tplSetDefault(id) {
+    run(() => api("POST", `/process-templates/${id}/default`), "已设为默认模板");
   },
   tplDelete(id) {
     const t = (state.tplList || []).find((x) => x.id === id);

@@ -11,6 +11,7 @@ const { notifyManagers } = require("./notify");
 const { cnDayStr } = require("./daytime");
 const { qrSvg } = require("./qr");
 const { wrapAsync } = require("./async_router");
+const { getFlags } = require("./routes/shared");
 
 const router = express.Router();
 wrapAsync(router, ["get", "post", "put", "patch", "delete"]);
@@ -218,7 +219,7 @@ router.post("/cut-orders", A.authRequired, A.managerRequired, async (req, res) =
     conn.release();
   }
 
-  await logOp(req.user.id, `新建裁床单：${style.code || style.name} 床次${bedNo}（${plan.totalBundles}扎 ${plan.totalQty}件）`);
+  await logOp(req.user.id, `新建裁床单：${style.code || style.name} 床次${bedNo}（${plan.totalBundles}扎 ${plan.totalQty}件）`, "cut");
   const newLabel = `${style.code || style.name} · 床次${bedNo}`;
   await notifyManagers(`${req.user.name} 新建了裁床单 ${newLabel}`, "/cutorders", req.user.id,
     { actorName: req.user.name, targetLabel: newLabel,
@@ -231,7 +232,8 @@ router.post("/cut-orders", A.authRequired, A.managerRequired, async (req, res) =
 
 /* ---------------- 列表 ---------------- */
 router.get("/cut-orders", A.authRequired, async (req, res) => {
-  const { kw, from, to, styleId } = req.query;
+  // kw 是旧的合并搜索（手机端还在用）；styleKw / docKw / customerKw 是列表页的三个独立筛选框
+  const { kw, from, to, shipFrom, shipTo, styleId, styleKw, docKw, customerKw } = req.query;
   // 拼进 SQL 字符串前必须先取整：非数字会回落默认值，但 "2.5" 这种能转成数字的非整数
   // 不会，Math.min/max 夹逼完还是 2.5，拼出 "LIMIT 2.5" 直接 500
   const limit = Math.floor(Math.min(200, Math.max(1, Number(req.query.limit) || 50)));
@@ -240,10 +242,26 @@ router.get("/cut-orders", A.authRequired, async (req, res) => {
   if (styleId) { where.push("o.style_id = ?"); args.push(styleId); }
   if (from) { where.push("o.cut_date >= ?"); args.push(from); }
   if (to) { where.push("o.cut_date <= ?"); args.push(to); }
+  if (shipFrom) { where.push("o.ship_date >= ?"); args.push(shipFrom); }
+  if (shipTo) { where.push("o.ship_date <= ?"); args.push(shipTo); }
   if (kw) {
     where.push("(s.code LIKE ? OR s.name LIKE ? OR o.bed_no = ? OR o.doc_no LIKE ?)");
     args.push(`%${kw}%`, `%${kw}%`, Number(kw) || -1, `%${kw}%`);
   }
+  // 款名框同时搜款号：车间两个都叫"款"，分两个框反而要猜填哪个
+  if (styleKw) { where.push("(s.name LIKE ? OR s.code LIKE ?)"); args.push(`%${styleKw}%`, `%${styleKw}%`); }
+  // 裁床单框搜床ID / 制单号 / 床次，报哪个号都能查到。
+  // 纯数字必须走精确匹配：制单号 2897 里含「2」，用 LIKE '%2%' 搜床ID 2 会把整页都捞回来
+  if (docKw) {
+    if (/^\d+$/.test(docKw)) {
+      where.push("(o.seq = ? OR o.bed_no = ? OR o.doc_no = ?)");
+      args.push(Number(docKw), Number(docKw), docKw);
+    } else {
+      where.push("o.doc_no LIKE ?");
+      args.push(`%${docKw}%`);
+    }
+  }
+  if (customerKw) { where.push("o.customer LIKE ?"); args.push(`%${customerKw}%`); }
   const tail = `${ORDER_JOIN_STYLE} WHERE ${where.join(" AND ")}`;
   const rows = await fillMissingCovers(await db.prepare(
     `SELECT ${ORDER_LIST_COLS}
@@ -251,10 +269,19 @@ router.get("/cut-orders", A.authRequired, async (req, res) => {
   "style_id", "style_image", "style_image_count");
   const total = (await db.prepare(`SELECT COUNT(*) c ${tail}`).get(...args)).c;
   const prog = await progressByOrders(rows.map((r) => r.id));
-  res.json({ list: rows.map((r) => {
+  const out = { list: rows.map((r) => {
     const g = prog[r.id] || { completed: 0, percent: 0 };
     return Object.assign(r, { completed_qty: g.completed, percent: g.percent });
-  }), total });
+  }), total };
+  // 裁床查看的合计条要的是「整个筛选结果」的件数，不是当前这一页的，所以单独算一次。
+  // 列表页不显示合计，就别让它白花这笔查询
+  if (req.query.summary) {
+    const ids = (await db.prepare(`SELECT o.id ${tail}`).all(...args)).map((r) => r.id);
+    const doneAll = await completedByOrders(ids);
+    out.sumQty = Number((await db.prepare(`SELECT COALESCE(SUM(o.total_qty),0) q ${tail}`).get(...args)).q) || 0;
+    out.sumDone = ids.reduce((n, id) => n + (doneAll[id] || 0), 0);
+  }
+  res.json(out);
 });
 
 /* ---------------- 详情 ---------------- */
@@ -263,8 +290,9 @@ router.get("/cut-orders/:id", A.authRequired, async (req, res) => {
   if (!order) return res.status(404).json({ error: "裁床单不存在" });
   const bundles = await db.prepare("SELECT * FROM jj_cut_bundles WHERE order_id=? ORDER BY bundle_no ASC").all(order.id);
   let processes = await db.prepare("SELECT * FROM jj_cut_order_processes WHERE order_id=? ORDER BY seq ASC").all(order.id);
-  // 工价隐藏必须在后端剥掉：前端隐藏只是不显示，抓包还能看到原文
-  if (!A.isManager(req.user)) {
+  // 工价隐藏必须在后端剥掉：前端隐藏只是不显示，抓包还能看到原文。
+  // 「配置信息」里关掉工价显示配置之后，工序上勾的隐藏就不生效了
+  if (!A.isManager(req.user) && (await getFlags()).hidePrice) {
     processes = processes.map((p) => {
       if (p.show_price === 0 || !visibleTo(p, req.user.role)) {
         return Object.assign({}, p, { unit_price: null, prices: null });
@@ -291,7 +319,7 @@ router.patch("/cut-orders/:id", A.authRequired, A.managerRequired, async (req, r
   args.push(order.id);
   await db.prepare(`UPDATE jj_cut_orders SET ${sets.join(",")} WHERE id=?`).run(...args);
   const changedLabels = Object.keys(PATCH_FIELD_LABELS).filter((k) => req.body[k] !== undefined).map((k) => PATCH_FIELD_LABELS[k]);
-  await logOp(req.user.id, `修改裁床单：${await styleLabelOf(order.style_id)} 床次${order.bed_no}（改了：${changedLabels.join("、")}）`);
+  await logOp(req.user.id, `修改裁床单：${await styleLabelOf(order.style_id)} 床次${order.bed_no}（改了：${changedLabels.join("、")}）`, "cut");
   const editLabel = `${await styleLabelOf(order.style_id)} · 床次${order.bed_no}`;
   await notifyManagers(`${req.user.name} 修改了裁床单 ${editLabel}`, "/cutorders", req.user.id,
     { actorName: req.user.name, targetLabel: editLabel,
@@ -327,7 +355,7 @@ router.post("/cut-orders/:id/copy", A.authRequired, A.managerRequired, async (re
     await conn.commit();
   } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
 
-  await logOp(req.user.id, `复制裁床单：${await styleLabelOf(src.style_id)} 床次${src.bed_no} → 床次${bedNo}（${srcBundles.length}扎）`);
+  await logOp(req.user.id, `复制裁床单：${await styleLabelOf(src.style_id)} 床次${src.bed_no} → 床次${bedNo}（${srcBundles.length}扎）`, "cut");
   const copyLabel = `${await styleLabelOf(src.style_id)} · 床次${bedNo}`;
   await notifyManagers(`${req.user.name} 复制出了裁床单 ${copyLabel}`, "/cutorders", req.user.id,
     { actorName: req.user.name, targetLabel: copyLabel,
@@ -340,7 +368,7 @@ router.delete("/cut-orders/:id", A.authRequired, A.managerRequired, async (req, 
   const order = await db.prepare("SELECT * FROM jj_cut_orders WHERE id=? AND deleted=0").get(req.params.id);
   if (!order) return res.status(404).json({ error: "裁床单不存在" });
   await db.prepare("UPDATE jj_cut_orders SET deleted=1 WHERE id=?").run(order.id);
-  await logOp(req.user.id, `删除裁床单：${await styleLabelOf(order.style_id)} 床次${order.bed_no}`);
+  await logOp(req.user.id, `删除裁床单：${await styleLabelOf(order.style_id)} 床次${order.bed_no}`, "cut");
   const delLabel = `${await styleLabelOf(order.style_id)} · 床次${order.bed_no}`;
   await notifyManagers(`${req.user.name} 删除了裁床单 ${delLabel}`, "/cutorders", req.user.id,
     { actorName: req.user.name, targetLabel: delLabel,
@@ -493,7 +521,7 @@ router.patch("/bundles/:id", A.authRequired, A.managerRequired, async (req, res)
   if (req.body.qty !== undefined && Number(req.body.qty) !== bundle.qty) {
     const ord = await db.prepare("SELECT bed_no, style_id FROM jj_cut_orders WHERE id=?").get(bundle.order_id);
     const qLabel = `${await styleLabelOf(ord.style_id)} · 床次${ord.bed_no}`;
-    await logOp(req.user.id, `修改裁床件数：${qLabel} 扎号${bundle.bundle_no} ${num0(bundle.qty)} → ${num0(fresh.qty)}`);
+    await logOp(req.user.id, `修改裁床件数：${qLabel} 扎号${bundle.bundle_no} ${num0(bundle.qty)} → ${num0(fresh.qty)}`, "prod");
     await notifyManagers(`${req.user.name} 改了 ${qLabel} 的裁床件数`, "/cutorders", req.user.id,
       { actorName: req.user.name, targetLabel: qLabel,
         what: `把扎号${bundle.bundle_no}的件数从 ${num0(bundle.qty)} 改成了 ${num0(fresh.qty)}`,
@@ -522,7 +550,7 @@ router.delete("/bundles/:id", A.authRequired, A.managerRequired, async (req, res
 
   if (order) {
     const label = `${await styleLabelOf(order.style_id)} · 床次${order.bed_no}`;
-    await logOp(req.user.id, `删除菲票：${label} 扎号${bundle.bundle_no}（${num0(bundle.qty)}件）`);
+    await logOp(req.user.id, `删除菲票：${label} 扎号${bundle.bundle_no}（${num0(bundle.qty)}件）`, "prod");
     await notifyManagers(`${req.user.name} 删了 ${label} 的一张菲票`, "/cutorders", req.user.id,
       { actorName: req.user.name, targetLabel: label,
         what: `删除扎号${bundle.bundle_no}（${esc0(bundle.color)} ${esc0(bundle.size)} ${num0(bundle.qty)}件）`,
@@ -538,7 +566,10 @@ router.get("/production/overview", A.authRequired, async (req, res) => {
   const range = req.query.range || "today";
   const now = new Date();
   let from, to;
-  if (range === "yesterday") {
+  // 自定义区间优先：今日/昨日/本月三个快捷键之外，还能自己挑一段日期
+  if (req.query.from && req.query.to) {
+    from = String(req.query.from); to = String(req.query.to);
+  } else if (range === "yesterday") {
     const y = new Date(now.getTime() - 86400000);
     from = to = dayStr(y);
   } else if (range === "month") {
@@ -559,16 +590,21 @@ router.get("/production/overview", A.authRequired, async (req, res) => {
 
 /* ---------------- 生产明细：按款看 ---------------- */
 router.get("/production/by-style", A.authRequired, async (req, res) => {
-  const { kw, from, to } = req.query;
+  const { kw, from, to, shipFrom, shipTo } = req.query;
   const where = ["o.deleted = 0"], args = [];
   if (from) { where.push("o.cut_date >= ?"); args.push(from); }
   if (to) { where.push("o.cut_date <= ?"); args.push(to); }
+  if (shipFrom) { where.push("o.ship_date >= ?"); args.push(shipFrom); }
+  if (shipTo) { where.push("o.ship_date <= ?"); args.push(shipTo); }
   if (kw) { where.push("(s.code LIKE ? OR s.name LIKE ?)"); args.push(`%${kw}%`, `%${kw}%`); }
-  const rows = await db.prepare(`
+  const rows = await fillMissingCovers(await db.prepare(`
     SELECT o.style_id, s.name AS style_name, s.code AS style_code,
-           COUNT(*) AS sheet_count, COALESCE(SUM(o.total_qty),0) AS total_qty
+           s.thumb AS style_image, s.image_count AS style_image_count,
+           COUNT(*) AS sheet_count, COALESCE(SUM(o.total_qty),0) AS total_qty,
+           MAX(o.cut_date) AS last_cut_date
     FROM jj_cut_orders o JOIN jj_styles s ON s.id = o.style_id
-    WHERE ${where.join(" AND ")} GROUP BY o.style_id ORDER BY total_qty DESC`).all(...args);
+    WHERE ${where.join(" AND ")} GROUP BY o.style_id ORDER BY total_qty DESC`).all(...args),
+  "style_id", "style_image", "style_image_count");
   const orderRows = await db.prepare(
     `SELECT o.id, o.style_id FROM jj_cut_orders o JOIN jj_styles s ON s.id=o.style_id WHERE ${where.join(" AND ")}`).all(...args);
   const done = await completedByOrders(orderRows.map((o) => o.id));
@@ -608,6 +644,113 @@ router.get("/cut-orders/:id/print-data", A.authRequired, A.managerRequired, asyn
     Object.assign({}, b, { qrSvg: await qrSvg(`JJ:${b.ticket_no}`) })));
 
   res.json({ order, processes, bundles: withQr });
+});
+
+/* ---------------- 裁床单统计：勾几张单，合出一张颜色 × 尺码的件数表 ----------------
+ * 单张单的矩阵用 buildSummary（颜色/尺码取单头上存的顺序）；多张单合并时各单的颜色尺码不一样，
+ * 所以这里按扎上实际出现的顺序取并集，不然缺的那一格会被当成 0 漏掉。 */
+function buildMatrix(bundles) {
+  const colors = [], sizes = [], matrix = {}, colorTotals = {}, sizeTotals = {};
+  let total = 0;
+  for (const b of bundles) {
+    const c = b.color || "—", z = b.size || "—", q = Number(b.qty) || 0;
+    if (!matrix[c]) { colors.push(c); matrix[c] = {}; colorTotals[c] = 0; }
+    if (sizeTotals[z] === undefined) { sizes.push(z); sizeTotals[z] = 0; }
+    matrix[c][z] = (matrix[c][z] || 0) + q;
+    colorTotals[c] += q; sizeTotals[z] += q; total += q;
+  }
+  return { colors, sizes, matrix, colorTotals, sizeTotals, total };
+}
+
+// ids = 裁床单 id，styleIds = 款式 id（选了款就把这些款下面的单全算上）
+router.get("/cut-stats", A.authRequired, A.managerRequired, async (req, res) => {
+  const splitIds = (v) => String(v || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 200);
+  const ids = splitIds(req.query.ids), styleIds = splitIds(req.query.styleIds);
+  if (!ids.length && !styleIds.length) return res.status(400).json({ error: "请先勾选要统计的裁床单或款式" });
+
+  const where = [], args = [];
+  if (ids.length) { where.push(`o.id IN (${ids.map(() => "?").join(",")})`); args.push(...ids); }
+  if (styleIds.length) { where.push(`o.style_id IN (${styleIds.map(() => "?").join(",")})`); args.push(...styleIds); }
+  const orders = await db.prepare(`
+    SELECT o.*, st.code AS style_code, st.name AS style_name FROM jj_cut_orders o
+    LEFT JOIN jj_styles st ON st.id = o.style_id
+    WHERE o.deleted = 0 AND (${where.join(" OR ")})
+    ORDER BY o.cut_date DESC, o.bed_no DESC`).all(...args);
+  if (!orders.length) return res.json({ groups: [] });
+
+  const oIds = orders.map((o) => o.id);
+  const bundles = await db.prepare(
+    `SELECT order_id, color, size, qty FROM jj_cut_bundles WHERE order_id IN (${oIds.map(() => "?").join(",")})`).all(...oIds);
+
+  // 不合并：勾裁床单就一张单一张表，勾款式就一个款一张表（这个款下面的单合在一起算）
+  const perOrderMode = ids.length > 0;
+  const keyOf = (o) => (perOrderMode ? o.id : (o.style_id || "__none__"));
+  const byOrder = Object.fromEntries(orders.map((o) => [o.id, o]));
+  const groups = new Map();
+  for (const o of orders) {
+    const k = keyOf(o);
+    if (!groups.has(k)) {
+      groups.set(k, {
+        id: k, styleCode: o.style_code, styleName: o.style_name,
+        bedId: perOrderMode ? o.seq : null, bedNo: perOrderMode ? o.bed_no : null,
+        docNo: perOrderMode ? o.doc_no : null, cutDate: perOrderMode ? o.cut_date : null,
+        bundles: []
+      });
+    }
+  }
+  for (const b of bundles) {
+    const o = byOrder[b.order_id];
+    if (o) groups.get(keyOf(o)).bundles.push(b);
+  }
+  res.json({
+    groups: [...groups.values()].map((g) => Object.assign({
+      id: g.id, styleCode: g.styleCode, styleName: g.styleName,
+      bedId: g.bedId, bedNo: g.bedNo, docNo: g.docNo, cutDate: g.cutDate,
+      bundleCount: g.bundles.length
+    }, buildMatrix(g.bundles)))
+  });
+});
+
+/* ---------------- 产量统计：一段时间里每个款扫了多少件、多少钱，展开看每道工序 ---------------- */
+router.get("/production/yield", A.authRequired, A.managerRequired, async (req, res) => {
+  const { from, to } = req.query;
+  if (!from || !to) return res.status(400).json({ error: "缺少时间区间" });
+  const PROC = "COALESCE(cop.name, sp.name, pr.name)";
+  const PRICE = "COALESCE(s.unit_price, pr.unit_price, 0)";
+  const rows = await db.prepare(`
+    SELECT st.id AS style_id, st.code AS style_code, st.name AS style_name,
+      ${PROC} AS process_name,
+      COALESCE(SUM(s.qty),0) AS qty, COALESCE(SUM(s.qty * ${PRICE}),0) AS amount, COUNT(*) AS records
+    FROM jj_scan_records s
+      LEFT JOIN jj_cut_order_processes cop ON cop.id = s.order_process_id
+      LEFT JOIN jj_style_processes sp ON sp.id = s.process_id
+      LEFT JOIN jj_processes pr ON pr.id = s.process_id
+      LEFT JOIN jj_styles st ON st.id = s.style_id
+    WHERE s.date >= ? AND s.date <= ?
+    GROUP BY st.id, st.code, st.name, ${PROC}
+    ORDER BY SUM(s.qty) DESC`).all(from, to);
+
+  // 平表 → 按款聚合，工序挂在款下面
+  const byStyle = new Map();
+  for (const r of rows) {
+    const key = r.style_id || "__none__";
+    if (!byStyle.has(key)) {
+      byStyle.set(key, {
+        styleId: r.style_id, styleCode: r.style_code, styleName: r.style_name,
+        qty: 0, amount: 0, processes: []
+      });
+    }
+    const st = byStyle.get(key);
+    const qty = Number(r.qty) || 0, amount = Math.round((Number(r.amount) || 0) * 100) / 100;
+    st.qty += qty; st.amount = Math.round((st.amount + amount) * 100) / 100;
+    st.processes.push({ name: r.process_name || "自由打点", qty, amount, records: Number(r.records) || 0 });
+  }
+  const styles = [...byStyle.values()].sort((a, b) => b.qty - a.qty);
+  res.json({
+    from, to, styles,
+    total: { qty: styles.reduce((n, x) => n + x.qty, 0),
+      amount: Math.round(styles.reduce((n, x) => n + x.amount, 0) * 100) / 100 }
+  });
 });
 
 module.exports = { router, completedByOrder, progressByOrders, nextTicketRange, insertProcessRows, styleProcSnapshot, fillMissingCovers };

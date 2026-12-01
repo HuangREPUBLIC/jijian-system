@@ -3,20 +3,29 @@
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.cutprint = async () => {
-  const d = await api("GET", "/cut-orders/" + route.id);
+  const [d, tt] = await Promise.all([
+    api("GET", "/cut-orders/" + route.id),
+    api("GET", "/ticket-templates").catch(() => ({ list: [], defaultId: "" }))
+  ]);
+  state.td.list = tt.list || []; state.td.defaultId = tt.defaultId || "";
   const maxNo = d.bundles.length ? Math.max(...d.bundles.map(b => b.bundle_no)) : 1;
   const minNo = d.bundles.length ? Math.min(...d.bundles.map(b => b.bundle_no)) : 1;
   state.cp = {
     orderId: route.id, order: d.order, bundleCount: d.bundles.length,
     from: minNo, to: maxNo, picks: "", usePicks: false,
-    copies: 1, template: "label60x40", rotate: false, perNote: false, showPrice: false,
+    // 有设计器模板就默认用默认那份，没有才退回内置版式
+    copies: 1, template: tt.defaultId || "label60x40", rotate: false, perNote: false, showPrice: false,
     note: d.order.ticket_note || "", companyName: d.order.company_name || COMPANY_NAME
   };
 };
 
 /* ---- 页面渲染 ---- */
 /* ---------- 打印菲票：只有扎号范围传给后端，其余是前端排版参数；打印机由系统对话框选 ---------- */
-const PRINT_TEMPLATES = [["label60x40", "标签 60×40mm"], ["label80x60", "标签 80×60mm"], ["a4grid", "A4 一页多张"]];
+const BUILTIN_TEMPLATES = [["label60x40", "标签 60×40mm"], ["label80x60", "标签 80×60mm"], ["a4grid", "A4 一页多张"]];
+// 菲票设计器画的模板排在前面，内置版式垫底
+const printTemplates = () => (state.td.list || []).map((t) =>
+  [t.id, `${t.name}（${t.widthMm}×${t.heightMm}mm）${t.id === state.td.defaultId ? " · 默认" : ""}`]).concat(BUILTIN_TEMPLATES);
+const designedTpl = (id) => (state.td.list || []).find((t) => t.id === id) || null;
 function vCutPrint() {
   const cp = state.cp;
   if (!cp) return skeletonHtml(5);
@@ -49,18 +58,19 @@ function vCutPrint() {
           <button onclick="A.cpStep(1)" aria-label="增加">＋</button></div></div>
 
       <label class="field"><span>纸张模板<span class="req">*</span></span>
-        ${selectHtml("cp-tpl", PRINT_TEMPLATES, cp.template, "A.cpSet('template',this.value)")}
-        <div class="row-sub">打印机由系统打印对话框选择，网页无法指定打印机</div></label>
+        ${selectHtml("cp-tpl", printTemplates(), cp.template, "A.cpSet('template',this.value)")}
+        <div class="row-sub">打印机由系统打印对话框选择，网页无法指定打印机${
+          (state.td.list || []).length ? "" : "。想自己排版就去「菲票设计器」画一张"}</div></label>
 
       <label class="field"><span>菲票备注</span>
         <input class="in" value="${esc(cp.note)}" placeholder="会印在每张票上" onchange="A.cpSet('note',this.value)"></label>
       <label class="field"><span>公司名称</span>
         <input class="in" value="${esc(cp.companyName)}" onchange="A.cpSet('companyName',this.value)"></label>
 
-      <div class="field"><label class="chkline">
+      ${designedTpl(cp.template) ? "" : `<div class="field"><label class="chkline">
         <input type="checkbox" ${cp.showPrice ? "checked" : ""} onchange="A.cpToggle('showPrice')">
         <span>打印工价</span></label>
-        <div class="row-sub">默认不印。开启后只印那些在工序里勾了「显示价格」的工序。</div></div>
+        <div class="row-sub">默认不印。开启后只印那些在工序里勾了「显示价格」的工序。</div></div>`}
       <div class="field"><label class="chkline">
         <input type="checkbox" ${cp.rotate ? "checked" : ""} onchange="A.cpToggle('rotate')">
         <span>打印方向旋转 180°</span></label></div>
@@ -136,21 +146,21 @@ Object.assign(A, {
       ${(cp.perNote ? b.note : cp.note) ? `<div class="tk-note">${esc(cp.perNote ? (b.note || "") : cp.note)}</div>` : ""}
     </div>`;
 
+    const design = designedTpl(cp.template);
     const html = [];
-    for (const b of bundles) for (let i = 0; i < copies; i++) html.push(ticket(b));
-
-    // @page 的尺寸不能用 CSS 变量、也没法靠 class 切换，只能在打印前把这段样式换掉
-    const PAGE_SIZES = { label60x40: "60mm 40mm", label80x60: "80mm 60mm", a4grid: "A4" };
-    let pageStyle = document.getElementById("page-size");
-    if (!pageStyle) {
-      pageStyle = document.createElement("style");
-      pageStyle.id = "page-size";
-      document.head.appendChild(pageStyle);
+    for (const b of bundles) {
+      const one = design
+        ? ticketHtml(design, { order: o, bundle: b, extra: { note: cp.perNote ? (b.note || "") : cp.note, companyName: company } },
+          { print: true, rotate: cp.rotate })
+        : ticket(b);
+      for (let i = 0; i < copies; i++) html.push(one);
     }
-    pageStyle.textContent = `@page { size: ${PAGE_SIZES[cp.template] || "A4"}; margin: 0 }`;
+
+    const PAGE_SIZES = { label60x40: "60mm 40mm", label80x60: "80mm 60mm", a4grid: "A4" };
+    setPageSize(design ? `${design.widthMm}mm ${design.heightMm}mm` : (PAGE_SIZES[cp.template] || "A4"), "0");
 
     const root = $("print-root");
-    root.className = "tpl-" + cp.template;
+    root.className = design ? "tpl-designed" : "tpl-" + cp.template;
     root.innerHTML = html.join("");
     toast(`已排版 ${bundles.length} 张菲票 × ${copies} 份`);
     // 不自动 print()：Safari 会拦下非用户手势触发的打印，改成露出按钮让用户点

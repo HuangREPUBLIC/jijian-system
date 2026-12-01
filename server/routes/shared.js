@@ -1,4 +1,5 @@
 "use strict";
+const { getSetting } = require("../db");
 // 多个路由文件共用的辅助函数（字段名对照、改动描述、取整、用户展示信息等）。
 
 const jsonParseSafe = (s, fallback) => { try { return s ? JSON.parse(s) : fallback; } catch (e) { return fallback; } };
@@ -17,18 +18,18 @@ function changeWhat(labels, body, skipValueKeys) {
 }
 
 // 职位显示名：车间岗位存的是 settings.roles，遍历用户列表前先加载好再用这个同步版查表。
-// 从跟单系统导入的老岗位键没有这张表的话会显示原始键（如 r1785125327446）
-const LEGACY_ROLE_LABELS = {
-  sales: "业务员（跟单系统）", follower: "下厂员（跟单系统）",
-  tech_lead: "技术主管（跟单系统）", biz_lead: "业务主管（跟单系统）",
-  r1785125327446: "技术主管（跟单系统）", r1785125333976: "业务主管（跟单系统）"
-};
+// 查不到的键（历史遗留账号）统一显示「待指派岗位」，提醒管理员去管理页重新指派
 function roleLabelWith(roles, roleKey) {
   if (roleKey === "admin") return "工厂管理员";
   if (roleKey === "worker") return "计件工";
+  if (roleKey === "admin_ro") return "只读管理员";
   const r = roles.find((x) => x.k === roleKey);
-  if (r) return r.label;
-  return LEGACY_ROLE_LABELS[roleKey] || roleKey;
+  return r ? r.label : "待指派岗位";
 }
 
-module.exports = { jsonParseSafe, changeWhat, LEGACY_ROLE_LABELS, roleLabelWith };
+// 配置信息（模板设置里的两个开关）。hidePrice 关掉之后，工序上勾的「隐藏工价」就不生效，
+// 所有人都看得到工价；printAutoClose 只影响前端打印预览。
+const DEFAULT_FLAGS = { hidePrice: true, printAutoClose: false };
+const getFlags = async () => Object.assign({}, DEFAULT_FLAGS, (await getSetting("flags", {})) || {});
+
+module.exports = { jsonParseSafe, changeWhat, roleLabelWith, DEFAULT_FLAGS, getFlags };

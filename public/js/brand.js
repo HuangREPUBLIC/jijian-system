@@ -47,6 +47,9 @@ const ICONS = {
   inbox: `<path d="M4 13l2.2-7.2A1.5 1.5 0 0 1 7.6 4.7h8.8a1.5 1.5 0 0 1 1.4 1.1L20 13v5.5a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18.5z"/><path d="M4 13h4.5l1 2h5l1-2H20"/>`,
   check: `<path d="M5 12.5l4.5 4.5L19 7.5"/>`,
   refresh: `<path d="M19 12a7 7 0 1 1-2.05-4.95"/><path d="M19 4.5V8h-3.5"/>`,
+  // 展开/收起用的小箭头。"⌄" 这个字符在各家字体里的位置差很多（普遍偏上），统一走 SVG 才对得准
+  chevron: `<path d="M6 9.5l6 5.5 6-5.5"/>`,
+  ticket: `<path d="M3.5 8.5A1.5 1.5 0 0 1 5 7h14a1.5 1.5 0 0 1 1.5 1.5v2a2 2 0 0 0 0 3v2A1.5 1.5 0 0 1 19 17H5a1.5 1.5 0 0 1-1.5-1.5v-2a2 2 0 0 0 0-3z"/><path d="M9.5 10.5h5M9.5 13.5h3"/>`,
 };
 const icon = k => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"
   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k]}</svg>`;

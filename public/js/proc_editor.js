@@ -32,6 +32,8 @@ function procEditorHtml() {
   // 独立的「修改工序」页没有 styleForm，用装载时从款式记录里取的 sizes 快照。
   const sizes = styleForm ? Object.keys(styleForm.size || {}) : (pe.sizes || []);
   const cols = mode === "size" ? sizes : mode === "role" ? pe.roles.map((r) => r.k) : [];
+  // 同一张表两处用：编模板看 tpl.edit，编某个款式的工序看 style.process；没权限就把输入框换成文字
+  const ed = state.tplEditing ? can("tpl.edit") : can("style.process");
   return `<section class="group"><div class="sum-bar">
       <div class="sum-item"><div class="sum-num num">${num(peTotal())}</div><div class="sum-label">默认工价合计</div></div>
       <div class="sum-item"><div class="sum-num num">${pe.items.length}</div><div class="sum-label">工序数量合计</div></div>
@@ -40,55 +42,67 @@ function procEditorHtml() {
   <section class="group"><div class="card">
     <div class="field row"><span>日工资基数</span>
       <input class="in tiny num" id="pe-wage" type="number" inputmode="decimal" step="any"
-        value="${esc(dailyWage())}" ${isManager() ? "" : "disabled"} onchange="A.saveDailyWage(this.value)">
+        value="${esc(dailyWage())}" ${can("tpl.edit") ? "" : "disabled"} onchange="A.saveDailyWage(this.value)">
       <span>元/天</span>
-      ${isManager() ? "" : `<span class="row-sub">只有管理员和主管能改</span>`}</div>
+      ${can("tpl.edit") ? "" : `<span class="row-sub">没有改工序模板的权限</span>`}</div>
     <div class="row-sub" style="padding:0 0 6px">工价 = 日工资基数 ÷ 日定额。改这个数会影响之后所有按日定额自动算出来的工价，已经填好的工价不动。</div>
   </div></section>
 
   <section class="group">
-    <div class="btn-row" style="padding-left:0;padding-right:0;justify-content:flex-end">
+    ${ed ? `<div class="btn-row" style="padding-left:0;padding-right:0;justify-content:flex-end">
       <button class="btn ghost mini" onclick="A.pePickTemplate()">选择模板</button>
       <button class="btn ghost mini" onclick="A.peSaveTemplate()">保存模板</button>
-    </div>
+    </div>` : ""}
     <div class="card">
       <div class="field"><span>价格模式</span>
-        <div class="seg">${PRICE_MODES.map(([k, t]) =>
+        ${ed ? `<div class="seg">${PRICE_MODES.map(([k, t]) =>
           `<button class="${mode === k ? "on" : ""}" onclick="A.peSetMode('${k}')">${t}</button>`).join("")}</div>
-        <div class="row-sub">如果设置了多单价，请先删除多单价再改变单价模式</div></div>
+        <div class="row-sub">如果设置了多单价，请先删除多单价再改变单价模式</div>`
+        : `<span class="tag role">${esc((PRICE_MODES.find(([k]) => k === mode) || [, mode])[1])}</span>`}</div>
     </div>
 
     <div class="card"><div class="tbl-wrap"><table class="tbl pe-tbl">
-      <tr class="pe-head"><th>操作</th><th>序号</th><th>工序名称</th><th>工价价格(元)</th><th>日定额<span class="th-note">件/天</span></th>
+      <tr class="pe-head">${ed ? "<th>操作</th>" : ""}<th>序号</th><th>工序名称</th><th>工价价格(元)</th><th>日定额<span class="th-note">件/天</span></th>
         ${cols.map((c) => `<th>${esc(mode === "role" ? peRoleLabel(c) : c)}</th>`).join("")}
         <th>显示价格</th><th>可见岗位</th></tr>
       ${pe.items.length ? pe.items.map((it, i) => `<tr class="pe-row">
-        <td class="pe-c-del"><button class="act-btn danger" onclick="A.peDel(${i})" aria-label="删除第 ${i + 1} 道工序">删除</button></td>
+        ${ed ? `<td class="pe-c-del"><button class="act-btn danger" onclick="A.peDel(${i})" aria-label="删除第 ${i + 1} 道工序">删除</button></td>` : ""}
         <td class="pe-c-seq num" data-label="序号">${i + 1}</td>
-        <td class="pe-c-name" data-label="工序名称"><input class="in" value="${esc(it.name)}" placeholder="工序名称" onchange="A.peSetName(${i},this.value)"></td>
-        <td class="pe-c-price" data-label="工价（元）"><div class="stepper">
+        <td class="pe-c-name" data-label="工序名称">${ed
+        ? `<input class="in" value="${esc(it.name)}" placeholder="工序名称" onchange="A.peSetName(${i},this.value)">`
+        : esc(it.name)}</td>
+        <td class="pe-c-price" data-label="工价（元）">${ed ? `<div class="stepper">
           <button type="button" onclick="A.peStep(${i},-1)" aria-label="减少工价">−</button>
           <input class="in num" type="number" inputmode="decimal" step="any" value="${esc(it.unitPrice)}"
             onchange="A.peSetPrice(${i},this.value)" aria-label="工价">
-          <button type="button" onclick="A.peStep(${i},1)" aria-label="增加工价">＋</button></div></td>
-        <td class="pe-c-quota" data-label="日定额（件/天）"><input class="in num pe-quota" type="number" inputmode="numeric" step="any"
+          <button type="button" onclick="A.peStep(${i},1)" aria-label="增加工价">＋</button></div>`
+        : `<span class="num">${num(it.unitPrice)}</span>`}</td>
+        <td class="pe-c-quota" data-label="日定额（件/天）">${ed
+        ? `<input class="in num pe-quota" type="number" inputmode="numeric" step="any"
           value="${esc(it.dailyQuota === undefined || it.dailyQuota === null ? "" : it.dailyQuota)}"
-          placeholder="件/天" onchange="A.peSetQuota(${i},this.value)" aria-label="日定额"></td>
-        ${cols.map((c) => `<td class="pe-c-sub" data-label="${esc(mode === "role" ? peRoleLabel(c) : c)}"><input class="in pe-sub" type="number" inputmode="decimal" step="any"
+          placeholder="件/天" onchange="A.peSetQuota(${i},this.value)" aria-label="日定额">`
+        : `<span class="num">${it.dailyQuota === undefined || it.dailyQuota === null || it.dailyQuota === "" ? "—" : esc(it.dailyQuota)}</span>`}</td>
+        ${cols.map((c) => `<td class="pe-c-sub" data-label="${esc(mode === "role" ? peRoleLabel(c) : c)}">${ed
+          ? `<input class="in pe-sub" type="number" inputmode="decimal" step="any"
           value="${esc((it.prices && it.prices[c] !== undefined && it.prices[c] !== null) ? it.prices[c] : "")}"
           placeholder="${num(it.unitPrice)}"
-          onchange="A.peSetSubPrice(${i},'${jsArg(c)}',this.value)"></td>`).join("")}
-        <td class="pe-c-show" data-label="显示价格"><button class="sw ${it.showPrice ? "on" : ""}" onclick="A.peToggleShow(${i})"
-          aria-label="显示价格" role="switch" aria-checked="${!!it.showPrice}"><i></i></button></td>
-        <td class="pe-c-roles" data-label="可见岗位"><button class="act-btn" onclick="A.pePickRoles(${i})">${
-          it.visibleRoles && it.visibleRoles.length ? esc(it.visibleRoles.map(peRoleLabel).join("、")) : "所有岗位可见"}</button></td>
-      </tr>`).join("") : `<tr class="pe-empty"><td colspan="${6 + cols.length + 2}">${emptyHtml("还没有工序，点下面「新增工序」直接打字添加", "processes")}</td></tr>`}
+          onchange="A.peSetSubPrice(${i},'${jsArg(c)}',this.value)">`
+          : `<span class="num">${num((it.prices && it.prices[c] !== undefined && it.prices[c] !== null && it.prices[c] !== "") ? it.prices[c] : it.unitPrice)}</span>`}</td>`).join("")}
+        <td class="pe-c-show" data-label="显示价格">${ed
+        ? `<button class="sw ${it.showPrice ? "on" : ""}" onclick="A.peToggleShow(${i})"
+          aria-label="显示价格" role="switch" aria-checked="${!!it.showPrice}"><i></i></button>`
+        : `<span class="tag ${it.showPrice ? "ok" : "off"}">${it.showPrice ? "显示" : "隐藏"}</span>`}</td>
+        <td class="pe-c-roles" data-label="可见岗位">${ed
+        ? `<button class="act-btn" onclick="A.pePickRoles(${i})">${
+          it.visibleRoles && it.visibleRoles.length ? esc(it.visibleRoles.map(peRoleLabel).join("、")) : "所有岗位可见"}</button>`
+        : esc(it.visibleRoles && it.visibleRoles.length ? it.visibleRoles.map(peRoleLabel).join("、") : "所有岗位可见")}</td>
+      </tr>`).join("") : `<tr class="pe-empty"><td colspan="${(ed ? 6 : 5) + cols.length + 2}">${emptyHtml(ed ? "还没有工序，点下面「新增工序」直接打字添加" : "这个款式还没有工序", "processes")}</td></tr>`}
     </table></div></div>
 
-    <div class="pe-hint">填了日定额会自动按「工价 = ${dailyWage()} 元 ÷ 日定额」算出工价；
+    ${ed ? `<div class="pe-hint">填了日定额会自动按「工价 = ${dailyWage()} 元 ÷ 日定额」算出工价；
       个别工序不按这个口径定价的，直接改工价那一栏覆盖即可。</div>
     <div class="btn-row" style="padding-left:0;padding-right:0">
-      <button class="btn block" onclick="A.peAdd()">＋ 新增工序</button></div>
+      <button class="btn block" onclick="A.peAdd()">＋ 新增工序</button></div>` : ""}
   </section>`;
 }
 
@@ -176,8 +190,10 @@ Object.assign(A, {
   async pePickTemplate() {
     const r = await api("GET", "/process-templates");
     const list = r.list || [];
+    // 后端已经把默认模板排在最前，这里只给它加个标
     const html = list.length ? list.map((t) => `<div class="row-item tap" onclick="A.peApplyTemplate('${t.id}')">
-        <div class="row-main"><div class="row-label">${esc(t.name)}</div>
+        <div class="row-main"><div class="row-label">${esc(t.name)}${
+    t.isDefault ? ` <span class="tag ok">默认</span>` : ""}</div>
           <div class="row-sub">${t.items.length} 道工序</div></div>
         <button class="act-btn danger ghost" onclick="event.stopPropagation();A.peDelTemplate('${t.id}')">删除</button>
       </div>`).join("") : `<div class="empty">还没有保存过模板</div>`;

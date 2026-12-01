@@ -5,50 +5,86 @@
 LOADERS.scan = async () => {
   const [p, s] = await Promise.all([api("GET", "/processes"), api("GET", "/styles")]);
   state.processes = p.processes || []; state.styles = s.styles || [];
+  const sc = state.scan;
+  // 协助扫菲：名单只拉一次；没有「员工管理」查看权限的主管拉不到，页面上会说清楚
+  if (sc.proxy !== null && sc.staff === null) {
+    sc.staff = ((await api("GET", "/users").catch(() => null)) || { users: null }).users;
+  }
+  const who = sc.proxy ? "&userId=" + encodeURIComponent(sc.proxy) : "";
   const [rec, eff] = await Promise.all([
-    api("GET", "/scan?date=" + state.scan.date),
-    api("GET", "/efficiency/daily?date=" + state.scan.date).catch(() => null)
+    api("GET", "/scan?date=" + sc.date + who).catch(() => ({ records: [] })),
+    sc.proxy ? Promise.resolve(null) : api("GET", "/efficiency/daily?date=" + sc.date).catch(() => null)
   ]);
-  state.scan.records = rec.records || []; state.scan.eff = eff;
+  sc.records = rec.records || []; sc.eff = eff;
 };
 
 /* ---- 页面渲染 ---- */
-/* ---------- 打点 ---------- */
+/* ---------- 扫菲 ----------
+ * 照参考小程序：一个大圆按钮扫码 + 一行手动录菲 + 今日汇总（点开看当天记录）。
+ * 协助扫菲是同一个页面，顶上多一行「选择员工」，打的点记在那个人名下。 */
 // 原生 BarcodeDetector 只有 Chrome/安卓有，iOS 全系 WebKit 内核没有，没有原生实现时退回 jsQR；
 // 两条路都基于 getUserMedia，需要 https（或 localhost）安全上下文，否则浏览器不给摄像头。
 const HAS_NATIVE_SCAN = typeof window !== "undefined" && "BarcodeDetector" in window;
 const CAN_SCAN = typeof navigator !== "undefined" &&
   !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
 
-function scanBundleHtml() {
+// 协助扫菲顶上那行：左边「选择员工」，右边当前选的人
+function proxyPickHtml() {
+  const sc = state.scan;
+  if (sc.proxy === null) return "";
+  const staff = sc.staff;
+  if (staff === null) return `<section class="group"><div class="card card-pad">${skeletonHtml(1, false)}</div></section>`;
+  if (!staff) return `<section class="group"><div class="card card-pad">
+    ${emptyHtml("取不到员工名单。协助扫菲要先让管理员给你的岗位开「员工管理」的查看权限。", "employees")}</div></section>`;
+  return `<section class="group"><div class="card pk-row">
+    <span class="pk-l">选择员工</span>
+    ${selectHtml("sc-proxy", [["", "请选择"]].concat(staff.map((u) => [u.id, u.name])), sc.proxy, "A.setProxyUser(this.value)")}
+    <button class="act-btn ghost" onclick="A.exitProxy()">退出</button>
+  </div></section>`;
+}
+
+function scanBallHtml() {
+  const sc = state.scan;
+  if (sc.camOn) {
+    return `<div class="scan-viewport">
+        <video id="scan-cam" class="scan-cam" playsinline muted autoplay></video>
+        <div class="scan-frame" aria-hidden="true"><i class="scan-line"></i></div>
+        <div class="scan-tools">
+          <button type="button" class="scan-tool${A._torchOn ? " on" : ""}" id="scan-torch" ${A._torchCap ? "" : "hidden"} onclick="A.toggleTorch()" aria-pressed="${!!A._torchOn}">${icon("torch")}<span>手电筒</span></button>
+          <button type="button" class="scan-tool" onclick="A.stopCamera()">${icon("close")}<span>关闭</span></button>
+        </div></div>
+      <div class="scan-hint" role="status">${esc(sc.camMsg || "把菲票上的二维码放进框里")}</div>`;
+  }
+  if (!CAN_SCAN) {
+    return `<div class="scan-note">${location.protocol === "https:" || location.hostname === "localhost"
+      ? "这个浏览器不给用摄像头，请在下面手动输入菲票编号"
+      : "摄像头需要 https 才能用（当前是 http），请在下面手动输入菲票编号"}</div>`;
+  }
+  return `<div class="sc-cap">请扫描菲票</div>
+    <button type="button" class="sc-ball" onclick="A.startCamera()">
+      <span class="sc-ball-ic">${icon("scan")}</span><b>点击扫菲</b></button>
+    <div class="sc-warn">菲票码不清，直接输菲票编号</div>`;
+}
+
+function vScan() {
   const sc = state.scan, b = sc.bundle;
-  return `<section class="group">
-    <div class="group-title">扫菲打点</div>
-    <div class="card scan-card">
-      ${sc.camOn ? `<div class="scan-viewport">
-          <video id="scan-cam" class="scan-cam" playsinline muted autoplay></video>
-          <div class="scan-frame" aria-hidden="true"><i class="scan-line"></i></div>
-          <div class="scan-tools">
-            <button type="button" class="scan-tool${A._torchOn ? " on" : ""}" id="scan-torch" ${A._torchCap ? "" : "hidden"} onclick="A.toggleTorch()" aria-pressed="${!!A._torchOn}">${icon("torch")}<span>手电筒</span></button>
-            <button type="button" class="scan-tool" onclick="A.stopCamera()">${icon("close")}<span>关闭</span></button>
-          </div></div>
-        <div class="scan-hint" role="status">${esc(sc.camMsg || "把菲票上的二维码放进框里")}</div>`
-      : CAN_SCAN ? `<button type="button" class="scan-cta" onclick="A.startCamera()">
-          <span class="scan-cta-ic">${icon("scan")}</span>
-          <span><b>扫码打点</b><small>对准菲票上的二维码，自动识别</small></span></button>` : ""}
-      <div class="scan-manual">
-        <input class="in" id="sc-ticket" value="${esc(sc.ticketInput)}" placeholder="或手动输入扎号 / 菲票号"
-          inputmode="numeric" enterkeyhint="search" autocomplete="off"
-          onchange="A.setTicketInput(this.value)" onkeydown="if(event.key==='Enter')A.lookupTicket()">
-        <button class="btn mini" onclick="A.lookupTicket()">查找</button>
-      </div>
-      ${!CAN_SCAN ? `<div class="scan-note">${
-        location.protocol === "https:" || location.hostname === "localhost"
-          ? "这个浏览器不给用摄像头，请手动输入扎号或菲票号"
-          : "摄像头需要 https 才能用（当前是 http），请手动输入扎号或菲票号"}</div>` : ""}
+  // 协助扫菲还没挑人：只给挑人那一行，免得点记到自己头上
+  if (sc.proxy !== null && !sc.proxy) return proxyPickHtml();
+  const recs = sc.records || [];
+  const qty = recs.reduce((n, r) => n + (Number(r.qty) || 0), 0);
+  const amount = recs.reduce((n, r) => n + (Number(r.qty) || 0) * (Number(r.unit_price) || 0), 0);
+
+  return proxyPickHtml() + `<section class="group">
+    <div class="card sc-scan">${scanBallHtml()}</div>
+    <div class="card sc-manual">
+      <span class="sc-manual-t">手动录菲</span>
+      <input class="in" id="sc-ticket" value="${esc(sc.ticketInput)}" placeholder="请手动输入菲票编号"
+        inputmode="numeric" enterkeyhint="search" autocomplete="off"
+        onchange="A.setTicketInput(this.value)" onkeydown="if(event.key==='Enter')A.lookupTicket()">
+      <button class="btn mini" onclick="A.lookupTicket()">录入</button>
     </div>
 
-    ${b ? `<div class="card style-card scan-result" id="scan-result" style="margin-top:10px">
+    ${b ? `<div class="card style-card scan-result" id="scan-result">
       <div class="sc-head">
         ${styleThumbHtml(sc.bundleOrder.style_id, sc.bundleOrder.style_image)}
         <div class="sc-info">
@@ -63,81 +99,66 @@ function scanBundleHtml() {
       <div class="proc-scan">
         ${sc.bundleProcs.map(p => `<div class="row-item">
           <div class="row-main"><div class="row-label">${esc(p.name)}${
-            p.show_price && p.unit_price !== null ? ` <span class="row-sub">${num(p.unit_price)}元</span>` : ""}</div>
+    p.show_price && p.unit_price !== null ? ` <span class="row-sub">${num(p.unit_price)}元</span>` : ""}</div>
             <div class="row-sub">已完成 ${num(p.done)} 件，剩余 ${num(p.remaining)} 件</div></div>
           <div class="row-acts">
-            ${p.remaining > 0 ? `<input class="in tiny" id="sq-${p.id}" type="number" inputmode="numeric"
+            ${p.remaining <= 0 ? `<span class="tag ok">已完成</span>`
+    : can("scan.do") ? `<input class="in tiny" id="sq-${p.id}" type="number" inputmode="numeric"
                 placeholder="${num(p.remaining)}" aria-label="${esc(p.name)} 打点件数，不填就是做完剩下的 ${num(p.remaining)} 件">
               <button class="act-btn" onclick="A.scanBundleSubmit('${p.id}')">打点</button>`
-            : `<span class="tag ok">已完成</span>`}
+    : `<span class="tag warn">生产中</span>`}
           </div></div>`).join("")}
-        <div class="scan-tip">件数不填 = 这一扎剩下的全部做完</div>
+        ${can("scan.do") ? `<div class="scan-tip">件数不填 = 这一扎剩下的全部做完</div>` : ""}
       </div>
     </div>` : ""}
-  </section>`;
-}
-
-function vScan() {
-  const procs = state.processes || [], styles = state.styles || [], eff = state.scan.eff;
-  const recs = state.scan.records;
-  const pct = eff && eff.percent !== null && eff.percent !== undefined ? eff.percent : null;
-  return scanBundleHtml() + `<section class="group">
-    <div class="group-title">自由打点（不按菲票）</div>
-    <div class="card">
-      <label class="field"><span>日期</span>${dateFieldHtml("sc-date", state.scan.date, "A.setScanDate(this.value)")}</label>
-      <label class="field"><span>工序<span class="req">*</span></span>
-        ${procs.length ? selectHtml("sc-proc", procs.map(p => [p.id, p.name]), (procs[0] || {}).id)
-      : `<div class="row-sub">请先在「工序模板」里添加工序</div>`}</label>
-      ${styles.length ? `<label class="field"><span>款式（选填）</span>
-        ${selectHtml("sc-style", styles.map(s => [s.id, s.name + (s.code ? " · " + s.code : "")]), "", "", "不选")}</label>` : ""}
-      <label class="field"><span>完成数量<span class="req">*</span></span>
-        <input class="in" id="sc-qty" type="number" inputmode="decimal" step="any" placeholder="请输入件数"></label>
-    </div>
-    <div class="btn-row" style="padding-left:0;padding-right:0"><button class="btn block" onclick="A.submitScan()">提交打点</button></div>
   </section>
 
-  <section class="group"><div class="card"><div class="row-item">
-    <div class="row-main"><div class="row-label">今日完成度</div>
-      <div class="row-sub">出勤 ${eff ? num(eff.attendanceHours) : 0} 小时 · 时效 ${eff ? Math.round((eff.effectiveHours || 0) * 10) / 10 : 0} 小时</div></div>
-    ${pct !== null ? `<span class="tag ${pct >= 1 ? "ok" : "warn"}">${pctText(pct)}</span>`
-      : `<span class="row-value">暂无考勤数据</span>`}
-  </div></div></section>
-
   <section class="group">
-    <div class="group-title">当天打点记录</div>
-    <div class="card">${recs === null ? skeletonHtml(3, false) : recs.length ? recs.map(r => {
-        const p = (state.processes || []).find(x => x.id === r.process_id);
-        const name = r.process_name || (p ? p.name : "工序");
-        // 扫扎产生的记录带扎号/颜色/尺码，自由打点的没有，两种都要能读
-        const sub = r.bundle_no
-          ? `扎号 ${r.bundle_no}${r.color ? " · " + esc(r.color) : ""}${r.size ? " · " + esc(r.size) : ""}`
-          : "自由打点";
-        return `<div class="row-item">
+    <button type="button" class="card sc-today" onclick="A.toggleScanLog()" aria-expanded="${!!sc.logOpen}">
+      <div class="sc-t"><div class="sc-t-l">今日完成总数量</div><div class="sc-t-v num">${num(qty)}</div></div>
+      <div class="sc-t"><div class="sc-t-l">今日金额</div><div class="sc-t-v num">${money(amount)}</div></div>
+      <span class="chev${sc.logOpen ? " up" : ""}">›</span>
+    </button>
+    ${sc.logOpen ? `<div class="card" style="margin-top:10px">${recs.length ? recs.map(r => {
+    const p = (state.processes || []).find(x => x.id === r.process_id);
+    const name = r.process_name || (p ? p.name : "工序");
+    const sub = r.bundle_no
+      ? `扎号 ${r.bundle_no}${r.color ? " · " + esc(r.color) : ""}${r.size ? " · " + esc(r.size) : ""}`
+      : "自由打点";
+    return `<div class="row-item">
           <div class="row-main"><div class="row-label">${esc(name)}</div>
             <div class="row-sub">${sub} · ${HHMM(r.created_at)}</div></div>
           <div class="slog-qty num">${num(r.qty)}<span class="slog-unit">件</span></div>
-          <div class="row-acts"><button class="act-btn danger ghost" onclick="A.delScan('${r.id}')">删除</button></div></div>`;
-      }).join("") : emptyHtml("这天还没有打点记录", "scan")}</div>
+          ${can("scan.delete") ? `<div class="row-acts"><button class="act-btn danger ghost" onclick="A.delScan('${r.id}')">删除</button></div>` : ""}</div>`;
+  }).join("") : emptyHtml("今天还没有打点记录", "scan")}</div>` : ""}
   </section>`;
 }
 
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
 Object.assign(A, {
   setScanDate(v) { if (!v) return; state.scan.date = v; state.scan.records = null; go("scan"); },
-  submitScan() {
-    return guard("submitScan", async () => {
-      const procs = state.processes || [];
-      if (!procs.length) return toast("请先添加工序模板");
-      const qty = val("sc-qty");
-      if (!qty) return toast("请填写完成数量");
-      if (!(Number(qty) > 0)) return toast("完成数量要大于 0");
-      const styleId = val("sc-style");
-      const r = await run(() => api("POST", "/scan", {
-        processId: val("sc-proc"), styleId: styleId || undefined, date: state.scan.date, qty: Number(qty)
-      }), "已打点");
-      if (r) buzz(30);
-    });
+  // 协助扫菲：从工作台的格子进来，先挑人再扫；退出就回到给自己打点
+  proxyScan() {
+    Object.assign(state.scan, { proxy: "", records: null, bundle: null, bundleOrder: null, bundleProcs: null });
+    go("scan");
   },
+  setProxyUser(v) {
+    Object.assign(state.scan, { proxy: v, records: null, bundle: null, bundleOrder: null, bundleProcs: null });
+    go("scan");
+  },
+  exitProxy() {
+    Object.assign(state.scan, { proxy: null, records: null, bundle: null, bundleOrder: null, bundleProcs: null });
+    go("scan");
+  },
+  setProxyUser(v) {
+    Object.assign(state.scan, { proxy: v, records: null, bundle: null, bundleOrder: null, bundleProcs: null });
+    go("scan");
+  },
+  exitProxy() {
+    Object.assign(state.scan, { proxy: null, records: null, bundle: null, bundleOrder: null, bundleProcs: null });
+    go("scan");
+  },
+  toggleScanLog() { state.scan.logOpen = !state.scan.logOpen; render(); },
   // 删打点记录会直接影响工资，先确认，而且把删的是哪一笔说清楚
   delScan(id) {
     const r = (state.scan.records || []).find(x => x.id === id);
@@ -180,7 +201,8 @@ Object.assign(A, {
         const r = await api("POST", "/scan", {
           ticketNo: state.scan.bundle.ticket_no, orderProcessId,
           qty: raw === "" ? undefined : Number(raw),   // 不填就是完成整扎剩余
-          date: state.scan.date
+          date: state.scan.date,
+          userId: state.scan.proxy || undefined
         });
         buzz(30);
         toast(r && r.remaining === 0 ? `已打点 ${num(r.record.qty)} 件，这道工序整扎做完了` : `已打点 ${num(r.record.qty)} 件`);

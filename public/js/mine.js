@@ -54,11 +54,9 @@ function vMine() {
       <label class="field"><span>月份</span>${monthFieldHtml("my-month", state.pay.month, "A.setMyPayMonth(this.value)")}</label>
     </div>
     <div class="card" style="margin-top:10px">${p ? `
-      <div class="row-item"><div class="row-main"><div class="row-label">计件工资</div></div><div class="row-value num">${num(p.pieceWage)} 元</div></div>
-      <div class="row-item"><div class="row-main"><div class="row-label">餐补</div></div><div class="row-value num">${num(p.mealSubsidy)} 元</div></div>
-      <div class="row-item"><div class="row-main"><div class="row-label">扣罚</div></div><div class="row-value num">${num(p.penalty)} 元</div></div>
-      <div class="row-item"><div class="row-main"><div class="row-label">奖金</div></div><div class="row-value num">${num(p.bonus)} 元</div></div>
-      <div class="row-item"><div class="row-main"><div class="row-label">合计</div></div><span class="tag hl num">${money(p.total)}</span></div>`
+      <div class="row-item"><div class="row-main"><div class="row-label">已结算</div></div><div class="row-value num">${num(p.settled)} 元</div></div>
+      <div class="row-item"><div class="row-main"><div class="row-label">待结算</div></div><div class="row-value num">${num(p.unsettled)} 元</div></div>
+      <div class="row-item"><div class="row-main"><div class="row-label">计件合计</div></div><span class="tag hl num">${money(p.pieceWage)}</span></div>`
       : skeletonHtml(3, false)}</div>
   </section>`}
 

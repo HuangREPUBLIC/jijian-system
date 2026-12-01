@@ -76,8 +76,6 @@ Object.assign(A, {
     state.home = { today: 0 };
     state.notif = { unread: 0, list: null, recent: null };
     state.scan.records = state.scan.eff = null;
-    state.att.userId = ""; state.att.records = null;
-    state.eff.list = null; state.slog.records = null;
     state.pay.list = state.pay.mine = null; state.pay.editing = "";
     styleForm = null; clearPhotoDraft(); state.tplEditing = null;
     lightbox = null; renderLightbox(); modalState = null; renderModal();

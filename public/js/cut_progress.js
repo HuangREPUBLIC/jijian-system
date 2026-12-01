@@ -55,7 +55,7 @@ function vCutProgress() {
               <span class="cc-pct num">${b.percent}%</span>
               <span class="cc-pct cc-pct-sub">${b.finished_procs}/${procs.length} 道</span></div>
           </div><span class="chev">›</span></button>
-        ${isManager() ? `<div class="qty-edit-row">
+        ${can("prod.qty") || can("prod.bundle") ? `<div class="qty-edit-row">
           <button class="act-btn" onclick="A.editBundleQty('${b.id}',${b.qty})">修改裁床件数</button>
           <button class="act-btn danger" onclick="A.delBundle('${b.id}',${b.bundle_no},${b.qty})">删除这一扎</button></div>` : ""}
       </div>`).join("") : `<div class="card">${kw ? emptyHtml("没有匹配的扎号", "search") : emptyHtml("这张单还没有菲票", "cutting")}</div>`}
@@ -83,7 +83,7 @@ function vBundleProgress() {
     <section class="group">
       <div class="group-title">每道工序进展</div>
       <div class="card">
-        ${isManager() ? `<div class="qty-edit-row">
+        ${can("prod.qty") || can("prod.bundle") ? `<div class="qty-edit-row">
           <button class="act-btn" onclick="A.editBundleQty('${b.id}',${b.qty})">修改裁床件数</button>
           <button class="act-btn danger" onclick="A.delBundle('${b.id}',${b.bundle_no},${b.qty},'${o.id}')">删除这一扎</button></div>` : ""}
         ${procs.map(p => `<div class="row-item">

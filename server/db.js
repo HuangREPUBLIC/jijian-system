@@ -6,6 +6,7 @@ const bcrypt = require("bcryptjs");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { AUTH_TREE, ALL_IDS } = require("./auth_tree");
 
 // 款式图上传目录（本地测试用临时 DATA_DIR）。DATA_DIR 不再放数据库，只放上传文件。
 const DATA_DIR = process.env.DATA_DIR || path.resolve(__dirname, "..", "data");
@@ -178,6 +179,7 @@ const DDL = [
     id VARCHAR(64) PRIMARY KEY,
     user_id VARCHAR(64),
     action VARCHAR(1000) NOT NULL,
+    scene VARCHAR(32),
     created_at BIGINT NOT NULL,
     KEY idx_jjoplog_time (created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -272,6 +274,27 @@ const DDL = [
     created_at BIGINT NOT NULL,
     UNIQUE KEY uq_jjps_endpoint (endpoint(191)),
     KEY idx_jjps_user (user_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+
+  // 部门：员工挂在部门下（users.dept_id），薪资和员工列表按部门筛
+  `CREATE TABLE IF NOT EXISTS jj_depts (
+    id VARCHAR(64) PRIMARY KEY,
+    name VARCHAR(128) NOT NULL,
+    created_at BIGINT NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+
+  // 工资结算：一次结算 = 一行，打点记录用 jj_scan_records.settle_id 指回来。
+  // 金额在结算那一刻定死（amount），之后改工价也不会动已结算的钱。
+  `CREATE TABLE IF NOT EXISTS jj_wage_settlements (
+    id VARCHAR(64) PRIMARY KEY,
+    user_id VARCHAR(64) NOT NULL,
+    month VARCHAR(16) NOT NULL,
+    amount DOUBLE NOT NULL,
+    record_count INT NOT NULL,
+    created_by VARCHAR(64) NOT NULL,
+    created_at BIGINT NOT NULL,
+    KEY idx_jjset_user_month (user_id, month),
+    KEY idx_jjset_created (created_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
 ];
 
@@ -281,41 +304,19 @@ const BOOTSTRAP_ADMINS = [
   { phone: "13920822110", name: "周彦民" },
   { phone: "13034394098", name: "张立娓" }
 ];
-// 种子/导入账号的初始密码（手机号+密码登录，随机密码就登不进去了）；员工可由管理员按需重置
+// 种子账号的初始密码（手机号+密码登录，随机密码就登不进去了）；员工可由管理员按需重置
 const DEFAULT_PASSWORD = process.env.DEFAULT_PASSWORD || "123456";
 const nameByPhone = Object.fromEntries(BOOTSTRAP_ADMINS.map((a) => [a.phone, a.name]));
 
-// 一次性导入 daka 在职员工+岗位（server/daka_seed.json）。幂等：按手机号判重，已存在的跳过；
-// 测试环境（NODE_ENV=test）不导入
-async function importDakaSeed() {
-  const p = path.join(__dirname, "daka_seed.json");
-  if (!fs.existsSync(p)) return;
-  let seed;
-  try { seed = JSON.parse(fs.readFileSync(p, "utf8")); }
-  catch (e) { console.warn("[import] daka_seed.json 解析失败，跳过导入"); return; }
-
-  const existingRoles = await getSetting("roles", null);
-  if ((existingRoles === null || (Array.isArray(existingRoles) && existingRoles.length === 0)) &&
-      Array.isArray(seed.roles) && seed.roles.length) {
-    await setSetting("roles", seed.roles.map((r) => ({ k: r.k, label: r.label })));
-    console.log(`[import] 已从 daka 导入 ${seed.roles.length} 个岗位`);
-  }
-
-  let created = 0;
-  for (const u of (seed.users || [])) {
-    const phone = String(u.phone || "").trim();
-    const name = String(u.name || "").trim();
-    if (!phone || !name) continue;
-    const [rows] = await pool.query("SELECT id FROM users WHERE phone=? AND deleted=0", [phone]);
-    if (rows[0]) continue;
-    await pool.query(
-      "INSERT INTO users(id,name,phone,password_hash,role,deleted,created_at) VALUES(?,?,?,?,?,0,?)",
-      [uid(), name, phone, bcrypt.hashSync(DEFAULT_PASSWORD, 10), u.role || "worker", Date.now()]
-    );
-    created++;
-  }
-  if (created) console.log(`[import] 已从 daka 导入 ${created} 名员工`);
-}
+// 各内置岗位的默认权限（只在该岗位还没授过权时写一次）：
+// 分厂主管除了"岗位与权限"之外全有；只读管理员只勾父节点（看得到、改不了）；
+// 计件工看得到生产相关页面 + 自己打点/删自己的点
+const DEFAULT_ROLE_AUTH = {
+  branch_lead: ALL_IDS.filter((id) => id !== "staff.role"),
+  admin_ro: AUTH_TREE.map((n) => n.id),
+  worker: ["styles", "cut", "prod", "scan", "scan.do", "scan.delete", "att"],
+  temp: ["styles", "cut", "prod", "scan", "scan.do", "scan.delete", "att"]
+};
 
 async function seedAdmins() {
   const envPhonesRaw = process.env.ADMIN_PHONES || process.env.ADMIN_PHONE || "";
@@ -346,24 +347,18 @@ async function resetAllPasswords() {
   console.log(`[seed] ⚠ 已把 ${r.affectedRows} 个在职账号的密码重置为初始密码 ${DEFAULT_PASSWORD}（SEED_RESET_PASSWORDS=1）`);
 }
 
-// 岗位兜底：还没设置过 roles 时写入默认岗位（生产环境由 daka 导入填过，测试环境靠这里）。
-// admin/worker 两个键有特殊含义（admin=超级权限，worker=默认新员工岗位），只改显示名
+// 本系统的岗位列表（跟跟单系统无关，不从外部导入）。init() 里会把 settings.roles 固定成这一份。
+// admin/worker/admin_ro 三个键有特殊含义（admin=超级权限，worker=默认新员工岗位，
+// admin_ro=只读管理员，见 auth.js），只改显示名
 const JJ_ROLES = [
   { k: "admin", label: "工厂管理员" },
   { k: "branch_lead", label: "分厂主管" },
+  { k: "admin_ro", label: "只读管理员" },
   { k: "worker", label: "计件工" },
   { k: "temp", label: "临时工" }
 ];
 
-async function seedRoles() {
-  const existing = await getSetting("roles", null);
-  if (existing === null || (Array.isArray(existing) && existing.length === 0)) {
-    await setSetting("roles", JJ_ROLES);
-    console.log("[seed] 已写入默认岗位：" + JJ_ROLES.map((r) => r.label).join("、"));
-  }
-}
-
-// 启动初始化：建库 → 建表 → 导入 daka → 种子管理员 → 岗位兜底。index.js 在 listen 前 await 调用。
+// 启动初始化：建库 → 建表/迁移 → 种子管理员 → 岗位列表。index.js 在 listen 前 await 调用。
 async function init() {
   // 1. 确保目标库存在（连接时不指定 database）
   const conn = await mysql.createConnection(Object.assign({
@@ -420,6 +415,10 @@ async function init() {
   await addCol("jj_styles", "has_cutting", "has_cutting TINYINT NOT NULL DEFAULT 1");
   await addCol("jj_styles", "note", "note VARCHAR(500)");
 
+  // 2e2. 裁床单：给每张单一个短号（床ID）。随机字符串 id 没法让车间口头报，
+  // AUTO_INCREMENT 列让老数据也一次性拿到号（按表内物理顺序编，只当显示用，不保证业务含义）
+  await addCol("jj_cut_orders", "seq", "seq INT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE");
+
   // 2f. 款式工序：工序名可自由输入（不再强依赖工序模板）+ 三种价格模式 + 显示价格/可见岗位
   await addCol("jj_style_processes", "name", "name VARCHAR(255)");
   await addCol("jj_style_processes", "price_mode", "price_mode VARCHAR(16) NOT NULL DEFAULT 'default'");
@@ -445,6 +444,18 @@ async function init() {
   await addCol("jj_scan_records", "order_process_id", "order_process_id VARCHAR(64)");
   await addCol("jj_scan_records", "unit_price", "unit_price DOUBLE");
 
+  // 2k. 打点记录挂到结算单上（NULL = 还没结算）
+  await addCol("jj_scan_records", "settle_id", "settle_id VARCHAR(64)");
+  // 2k2. 哪个工序模板是默认的（「选择模板」时排在最前面并预选中）
+  await addCol("jj_process_templates", "is_default", "is_default TINYINT NOT NULL DEFAULT 0");
+  // 2l. 结算单记下结的是哪一段时间（老记录为空，列表里退回按 month 显示整月）
+  await addCol("jj_wage_settlements", "period_from", "period_from VARCHAR(16)");
+  await addCol("jj_wage_settlements", "period_to", "period_to VARCHAR(16)");
+  // 2m. 员工归属部门
+  await addCol("users", "dept_id", "dept_id VARCHAR(64)");
+  // 2n. 操作记录分场景（老记录 scene 为空，列表里显示成「其他」）
+  await addCol("jj_operation_log", "scene", "scene VARCHAR(32)");
+
   // 2j. 工序的日定额（一个工人一天做得完多少件）：排产和算效率要用，
   // 款式工序和裁床单的工序快照都要有，快照才能反映"下单那一刻的定额"
   await addCol("jj_style_processes", "daily_quota", "daily_quota DOUBLE");
@@ -462,6 +473,8 @@ async function init() {
   await addIdx("jj_scan_records", "idx_jjscan_bundle", "bundle_id, order_process_id");
   await addIdx("jj_scan_records", "idx_jjscan_date_user", "date, user_id");
   await addIdx("jj_attendance", "idx_jjatt_date_user", "date, user_id");
+  // 薪资页按「这个月已结/待结」拆分，要按结算单反查打点记录
+  await addIdx("jj_scan_records", "idx_jjscan_settle", "settle_id");
 
   // 2l. 款式缩略图 + 图片张数：列表只读这两列，原图（base64 一张几百 KB）只在编辑/看大图时取
   await addCol("jj_styles", "thumb", "thumb MEDIUMTEXT");
@@ -479,19 +492,26 @@ async function init() {
     ["jj_ticket_seq", JSON.stringify(36000)]
   );
 
-  // 3. 一次性导入 daka 员工（仅生产）
-  if (process.env.NODE_ENV !== "test") await importDakaSeed();
-  // 4. 种子管理员
+  // 3. 种子管理员
   await seedAdmins();
-  // 5. 岗位兜底
-  await seedRoles();
-  // 5b. 岗位列表换成本系统的四个；只换列表，不动任何人已有的 users.role（判据：有没有 branch_lead）
+  // 4. 岗位列表：内置的几个缺了就补回来（管理员可以自己加岗位，所以不能整份覆盖）。
+  //    不动任何人已有的 users.role —— 挂着已废弃岗位键的账号显示成「待指派岗位」，由管理员重新指派
   const curRoles = await getSetting("roles", []);
-  if (!Array.isArray(curRoles) || !curRoles.some((r) => r && r.k === "branch_lead")) {
-    await setSetting("roles", JJ_ROLES);
-    console.log("[migrate] 岗位列表已换成：" + JJ_ROLES.map((r) => r.label).join("、"));
+  const roles = Array.isArray(curRoles) ? curRoles.slice() : [];
+  const added = JJ_ROLES.filter((r) => !roles.some((x) => x && x.k === r.k));
+  if (added.length) {
+    await setSetting("roles", roles.concat(added));
+    console.log("[migrate] 岗位列表补上：" + added.map((r) => r.label).join("、"));
   }
-  // 6. 可选：一次性把老账号的随机密码重置成初始密码
+  // 4b. 岗位权限：没授权过的岗位给一份默认，已经授过权的不动
+  const curAuth = (await getSetting("role_auth", {})) || {};
+  const missing = Object.keys(DEFAULT_ROLE_AUTH).filter((k) => !curAuth[k]);
+  if (missing.length) {
+    missing.forEach((k) => { curAuth[k] = DEFAULT_ROLE_AUTH[k]; });
+    await setSetting("role_auth", curAuth);
+    console.log("[migrate] 岗位权限写入默认值：" + missing.join("、"));
+  }
+  // 5. 可选：一次性把老账号的随机密码重置成初始密码
   await resetAllPasswords();
   const connDesc = CONF.socketPath ? `socket:${CONF.socketPath}` : `${CONF.host}:${CONF.port}`;
   console.log(`[db] MySQL 就绪：${CONF.user}@${connDesc}/${CONF.database}`);

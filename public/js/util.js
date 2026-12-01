@@ -22,6 +22,11 @@ function fmtMonth(v) {
   const m = String(v || "").match(/^(\d{4})-(\d{1,2})$/);
   return m ? `${m[1]}年${+m[2]}月` : (v || "");
 }
+// 时间戳 -> 11月30日 19:21（用在已经按月筛过的列表里，不用再重复年份；同一天可能有好几条，要带时分）
+const fmtDayTime = (ms) => {
+  const d = new Date(Number(ms) || 0);
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${HHMM(ms)}`;
+};
 
 const num = n => Math.round(Number(n || 0) * 100) / 100;
 // 塞进 onclick="A.x('…')" 的参数：encodeURIComponent 不转 ' ( ) 等字符，值里带单引号就能跳出字符串执行代码，
@@ -127,9 +132,10 @@ function emptyHtml(text, ic, actionHtml) {
 const me = () => state.me;
 // 管理员/主管才看得到「管理」「薪资管理」等入口；名单只在服务端维护（/me 返回 canManage）
 const isManager = () => !!me() && !!me().canManage;
+// 这个人有没有某个权限点。权限树定义在 server/auth_tree.js，登录时随 /me 带下来；
+// 管理员拿到的是全集。这里只管不渲染按钮，真正的闸门在服务端 authRequired 里。
+const can = (id) => !!me() && (me().auths || []).includes(id);
 const roleLabelOf = u => u ? (u.roleLabel || (u.role === "admin" ? "工厂管理员" : "员工")) : "";
-// 员工名单：管理员不算计件工人，考勤录入的选人、管理页的员工表格都不列他们
-const staffUsers = () => (state.users || []).filter(u => u.role !== "admin");
 
 // 防抖搜索框：中文输入法组字时不重绘（会打断输入），停顿后再重绘并把光标定位回原处。
 // apply 先改 state，reload（可选）在重绘前跑一次异步请求，比如按关键词重新拉列表。
@@ -149,4 +155,38 @@ function debouncedSearch(timerKey, elId, delay, apply, reload) {
 /* ---------- 打点记录 ----------
  * 范围由后端按岗位定：计件工/临时工只看自己的点；分厂主管/管理员看全员，多一列"谁打的"和人员筛选。 */
 const HHMM = (ms) => { const d = new Date(ms), p = n => String(n).padStart(2, "0"); return `${p(d.getHours())}:${p(d.getMinutes())}`; };
+// 本月最后一天，薪资页日期区间的默认结束日
+const monthEndStr = (m) => {
+  const mm = m || monthStr(), [y, n] = mm.split("-").map(Number);
+  return `${mm}-${String(new Date(y, n, 0).getDate()).padStart(2, "0")}`;
+};
 const shortName = (s) => (s || "").length > 2 ? s.slice(-2) : (s || "");
+
+/* ---------- 导出 CSV ----------
+ * 不引 xlsx 库：几百 KB 的依赖换一个 Excel 能直接打开的表格不值。
+ * 必须带 UTF-8 BOM，否则 Excel 会按 GBK 解码，中文全是乱码。
+ * 金额/件数写成裸数字（不带 ¥ 和千分位），Excel 才认成数值、能直接求和。 */
+function downloadCsv(filename, rows) {
+  const cell = (v) => {
+    const s = v === null || v === undefined ? "" : String(v);
+    return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  };
+  const text = "﻿" + rows.map((r) => r.map(cell).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
+  const a = document.createElement("a");
+  a.href = url; a.download = filename;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+// 导出用的金额：两位小数的裸数字
+const csvMoney = (v) => (Math.round((Number(v) || 0) * 100) / 100).toFixed(2);
+
+/* ---------- 打印纸张 ----------
+ * @page 的尺寸不能用 CSS 变量、也没法靠 class 切换，只能在打印前把这段样式整个换掉。
+ * 它是全局的：打完 40×60 的菲票再去打工资汇总，不重设就会按标签纸出纸。
+ * 所以每个打印入口在 print() 之前都必须调一次这个函数。 */
+function setPageSize(size, margin) {
+  let el = document.getElementById("page-size");
+  if (!el) { el = document.createElement("style"); el.id = "page-size"; document.head.appendChild(el); }
+  el.textContent = `@page { size: ${size}; margin: ${margin || "0"} }`;
+}

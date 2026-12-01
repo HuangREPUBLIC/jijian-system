@@ -11,7 +11,6 @@ const { roleLabelWith } = require("./shared");
 const router = express.Router();
 wrapAsync(router, ["get", "post", "put", "patch", "delete", "all"]);
 
-const PAYROLL_FIELD_LABELS = { mealSubsidy: "餐补", penalty: "扣罚", bonus: "奖金" };
 
 /* ---------------- 考勤（管理员手动录入，给打卡机对接留口子） ---------------- */
 router.post("/attendance", A.authRequired, async (req, res) => {
@@ -28,7 +27,7 @@ router.get("/attendance", A.authRequired, async (req, res) => {
   const { date, month } = req.query;
   let userId = req.query.userId;
   if (!userId) userId = req.user.id;
-  if (userId !== req.user.id && !A.canActAsAdmin(req.user)) return res.status(403).json({ error: "没有权限查看他人考勤" });
+  if (userId !== req.user.id && !A.isManager(req.user)) return res.status(403).json({ error: "没有权限查看他人考勤" });
   let rows;
   if (date) rows = [await db.prepare("SELECT * FROM jj_attendance WHERE user_id=? AND date=?").get(userId, date)].filter(Boolean);
   else if (month) rows = await db.prepare("SELECT * FROM jj_attendance WHERE user_id=? AND date LIKE ? ORDER BY date").all(userId, month + "%");
@@ -63,7 +62,7 @@ router.get("/efficiency/daily", A.authRequired, async (req, res) => {
   let userId = req.query.userId;
   if (!date) return res.status(400).json({ error: "缺少日期" });
   if (!userId) userId = req.user.id;
-  if (userId !== req.user.id && !A.canActAsAdmin(req.user)) return res.status(403).json({ error: "没有权限查看他人效率" });
+  if (userId !== req.user.id && !A.isManager(req.user)) return res.status(403).json({ error: "没有权限查看他人效率" });
   const eh = await effectiveHours(userId, date, true);
   const att = await db.prepare("SELECT hours FROM jj_attendance WHERE user_id=? AND date=?").get(userId, date);
   const attHours = att ? att.hours : 0;
@@ -75,7 +74,7 @@ router.get("/efficiency/monthly", A.authRequired, async (req, res) => {
   let userId = req.query.userId;
   if (!month) return res.status(400).json({ error: "缺少月份" });
   if (!userId) userId = req.user.id;
-  if (userId !== req.user.id && !A.canActAsAdmin(req.user)) return res.status(403).json({ error: "没有权限查看他人效率" });
+  if (userId !== req.user.id && !A.isManager(req.user)) return res.status(403).json({ error: "没有权限查看他人效率" });
   const eh = await effectiveHours(userId, month + "%", false);
   const attHours = await attendanceSum(userId, month + "%");
   res.json({ month, userId, effectiveHours: eh, attendanceHours: attHours, percent: attHours > 0 ? eh / attHours : null });
@@ -118,25 +117,25 @@ router.get("/efficiency/summary", A.authRequired, async (req, res) => {
   res.json({ month, list });
 });
 
-/* ---------------- 薪资管理：计件工资 = Σ(打点数量 × 工序单价) + 餐补/奖金 - 扣罚 ---------------- */
+/* ---------------- 薪资管理：计件工资 = Σ(打点数量 × 工序单价) ---------------- */
 // 单价优先用打点快照，没快照的老记录才回落全局单价（改工价不追溯历史工资）；
 // LEFT JOIN：扫扎记录 process_id 指向款式工序，在 jj_processes 里没有对应行
-async function pieceWage(userId, datePattern) {
-  const row = await db.prepare(`
-    SELECT COALESCE(SUM(s.qty * COALESCE(s.unit_price, p.unit_price, 0)), 0) AS w
-    FROM jj_scan_records s LEFT JOIN jj_processes p ON p.id = s.process_id
-    WHERE s.user_id = ? AND s.date LIKE ?
-  `).get(userId, datePattern);
-  return row ? row.w : 0;
-}
-// 应发 = 计件 + 餐补 + 奖金 - 扣罚（adj 是 jj_payroll_adjustments 的一行，可为空）
-function payTotals(wage, adj) {
-  const mealSubsidy = adj ? adj.meal_subsidy : 0, penalty = adj ? adj.penalty : 0, bonus = adj ? adj.bonus : 0;
-  return { pieceWage: wage, mealSubsidy, penalty, bonus, total: wage + mealSubsidy + bonus - penalty };
+const WAGE_EXPR = "s.qty * COALESCE(s.unit_price, p.unit_price, 0)";
+const WAGE_FROM = "FROM jj_scan_records s LEFT JOIN jj_processes p ON p.id = s.process_id";
+// 已结算 = 这条打点记录被哪次结算收走了（settle_id 非空）；待结算 = 总额 - 已结算。
+// 两个数都从打点记录现算，不读结算单上的金额，保证「已结+待结=计件合计」永远对得上。
+const WAGE_COLS = `COALESCE(SUM(${WAGE_EXPR}),0) AS w,
+  COALESCE(SUM(CASE WHEN s.settle_id IS NOT NULL THEN ${WAGE_EXPR} ELSE 0 END),0) AS settled`;
+const splitOf = (row) => {
+  const w = Number(row && row.w) || 0, settled = Number(row && row.settled) || 0;
+  return { pieceWage: w, settled, unsettled: w - settled };
+};
+async function wageSplit(userId, datePattern) {
+  return splitOf(await db.prepare(
+    `SELECT ${WAGE_COLS} ${WAGE_FROM} WHERE s.user_id = ? AND s.date LIKE ?`).get(userId, datePattern));
 }
 async function payrollFor(userId, month) {
-  const adj = await db.prepare("SELECT * FROM jj_payroll_adjustments WHERE user_id=? AND month=?").get(userId, month);
-  return payTotals(await pieceWage(userId, month + "%"), adj);
+  return await wageSplit(userId, month + "%");
 }
 
 router.get("/payroll/mine", A.authRequired, async (req, res) => {
@@ -145,25 +144,83 @@ router.get("/payroll/mine", A.authRequired, async (req, res) => {
   res.json(Object.assign({ month, userId: req.user.id }, await payrollFor(req.user.id, month)));
 });
 
+// 月份 → 日期区间。薪资页的筛选是「开始~结束」，但调整项和通知仍按月记，
+// 所以区间正好覆盖一个整月时把 month 还原出来，覆盖不了就没有调整项可言。
+function monthRange(month) {
+  const m = String(month || "").match(/^(\d{4})-(\d{2})$/);
+  if (!m) return null;
+  const last = new Date(Number(m[1]), Number(m[2]), 0).getDate();
+  return { from: `${month}-01`, to: `${month}-${String(last).padStart(2, "0")}` };
+}
+function rangeMonth(from, to) {
+  const m = String(from || "").slice(0, 7);
+  const r = monthRange(m);
+  return r && r.from === from && r.to === to ? m : null;
+}
+// 把请求里的 month 或 from/to 统一成 {from,to}；两个都没有就报错，不默默查全库
+function readRange(q) {
+  if (q.from || q.to) {
+    const from = String(q.from || "0000-01-01"), to = String(q.to || "9999-12-31");
+    return from <= to ? { from, to } : { from: to, to: from };
+  }
+  return monthRange(q.month);
+}
+
+// 薪资汇总。筛选：日期区间 + 员工 / 岗位 / 部门 / 裁床单 / 款式。
+// 计件、已结、待结三个数一律从打点记录现算，保证「已结 + 待结 = 计件」永远成立。
 router.get("/payroll/summary", A.authRequired, A.managerRequired, async (req, res) => {
-  const { month } = req.query;
-  if (!month) return res.status(400).json({ error: "缺少月份" });
-  // 薪资表不列管理员；按人 GROUP BY 一次聚合完，公式跟 payrollFor 一致
-  const [users, roles, wageRows, adjRows] = await Promise.all([
-    db.prepare("SELECT id, name, role FROM users WHERE deleted = 0 AND role <> 'admin'").all(),
+  const range = readRange(req.query);
+  if (!range) return res.status(400).json({ error: "缺少月份或日期区间" });
+  const { userId, role, deptId, orderId, styleId } = req.query;
+
+  // 按裁床单/款式筛时才 JOIN 裁床单表，平时不拖累这条聚合查询
+  const needOrder = !!(orderId || styleId);
+  const where = ["s.date >= ?", "s.date <= ?"], args = [range.from, range.to];
+  if (userId) { where.push("s.user_id = ?"); args.push(userId); }
+  if (orderId) { where.push("s.order_id = ?"); args.push(orderId); }
+  if (styleId) { where.push("o.style_id = ?"); args.push(styleId); }
+  const FROM = `${WAGE_FROM}${needOrder ? " LEFT JOIN jj_cut_orders o ON o.id = s.order_id" : ""}
+    WHERE ${where.join(" AND ")}`;
+  const PRICE = "COALESCE(s.unit_price, p.unit_price, 0)";
+
+  const [users, roles, depts, wageRows] = await Promise.all([
+    // 离职的人也要列出来：他可能还有没结清的工钱，漏掉就是真的少发钱
+    db.prepare("SELECT id, name, phone, role, dept_id, deleted, created_at FROM users WHERE role <> 'admin'").all(),
     getSetting("roles", []),
-    db.prepare(`
-      SELECT s.user_id, COALESCE(SUM(s.qty * COALESCE(s.unit_price, p.unit_price, 0)), 0) AS w
-      FROM jj_scan_records s LEFT JOIN jj_processes p ON p.id = s.process_id
-      WHERE s.date LIKE ? GROUP BY s.user_id`).all(month + "%"),
-    db.prepare("SELECT * FROM jj_payroll_adjustments WHERE month=?").all(month)
+    db.prepare("SELECT id, name FROM jj_depts").all(),
+    db.prepare(`SELECT s.user_id, ${WAGE_COLS},
+      COALESCE(SUM(s.qty),0) AS done_qty,
+      COALESCE(SUM(CASE WHEN ${PRICE} = 0 THEN s.qty ELSE 0 END),0) AS no_price_qty
+      ${FROM} GROUP BY s.user_id`).all(...args),
   ]);
-  const wageOf = Object.fromEntries(wageRows.map((r) => [r.user_id, Number(r.w) || 0]));
-  const adjOf = Object.fromEntries(adjRows.map((r) => [r.user_id, r]));
-  const list = users.map((u) => Object.assign(
-    { userId: u.id, name: u.name, role: u.role, roleLabel: roleLabelWith(roles, u.role) },
-    payTotals(wageOf[u.id] || 0, adjOf[u.id])));
-  res.json({ month, list });
+
+  const wageOf = Object.fromEntries(wageRows.map((r) => [r.user_id, r]));
+  const deptName = Object.fromEntries(depts.map((d) => [d.id, d.name]));
+  let list = users.map((u) => {
+    const row = wageOf[u.id];
+    const sp = splitOf(row);
+    return Object.assign({
+      userId: u.id, name: u.name, phone: u.phone, role: u.role,
+      roleLabel: roleLabelWith(roles, u.role),
+      deptId: u.dept_id || null, deptName: u.dept_id ? (deptName[u.dept_id] || "") : "",
+      active: !u.deleted, joinedAt: u.created_at,
+      doneQty: Number(row && row.done_qty) || 0,
+      noPriceQty: Number(row && row.no_price_qty) || 0
+    }, sp);
+  });
+  // 岗位/部门在内存里筛：用户表才几十上百行，为它再绕一次 SQL 不值
+  if (role) list = list.filter((x) => x.role === role);
+  if (deptId) list = list.filter((x) => (x.deptId || "") === deptId);
+  if (userId) list = list.filter((x) => x.userId === userId);
+  // 这段时间没干活的人不占一行（全厂几十上百人，不然满屏都是 0）
+  list = list.filter((x) => x.doneQty !== 0 || x.pieceWage !== 0);
+
+  const sum = (k) => list.reduce((n, x) => n + (Number(x[k]) || 0), 0);
+  res.json({
+    from: range.from, to: range.to, month: rangeMonth(range.from, range.to),
+    list,
+    totals: { pieceWage: sum("pieceWage"), settled: sum("settled"), unsettled: sum("unsettled") }
+  });
 });
 
 // 2026-06 -> "6月"，通知里的胶囊标签用，跟 fmtMonth(年月都带) 是两个格式，这里更短
@@ -171,31 +228,182 @@ function monthChip(m) {
   const mm = String(m).match(/^(\d{4})-(\d{1,2})$/);
   return mm ? `${+mm[2]}月薪资` : `${m}薪资`;
 }
-router.post("/payroll/adjustments", A.authRequired, A.managerRequired, async (req, res) => {
-  const { userId, month, mealSubsidy, penalty, bonus, note } = req.body || {};
-  if (!userId || !month) return res.status(400).json({ error: "缺少员工/月份" });
-  const old = await db.prepare("SELECT * FROM jj_payroll_adjustments WHERE user_id=? AND month=?").get(userId, month);
-  const newVals = { mealSubsidy: Number(mealSubsidy) || 0, penalty: Number(penalty) || 0, bonus: Number(bonus) || 0 };
-  const oldVals = payTotals(0, old);
-  const id = uid();
-  await db.prepare(`INSERT INTO jj_payroll_adjustments(id,user_id,month,meal_subsidy,penalty,bonus,note,created_at)
-    VALUES(?,?,?,?,?,?,?,?)
-    ON DUPLICATE KEY UPDATE meal_subsidy=VALUES(meal_subsidy), penalty=VALUES(penalty), bonus=VALUES(bonus), note=VALUES(note)`)
-    .run(id, userId, month, newVals.mealSubsidy, newVals.penalty, newVals.bonus, note || null, Date.now());
-  await logOp(req.user.id, `调整 ${month} 薪资项：员工 ${userId}`);
-  // 只报实际变了的字段
-  const changedKeys = Object.keys(PAYROLL_FIELD_LABELS).filter((k) => newVals[k] !== oldVals[k]);
-  let what;
-  if (!changedKeys.length) what = "调整了你的薪资项(数值未变)";
-  else if (changedKeys.length === 1) what = `把「${PAYROLL_FIELD_LABELS[changedKeys[0]]}」改成了${newVals[changedKeys[0]]}元`;
-  else {
-    const names = changedKeys.map((k) => PAYROLL_FIELD_LABELS[k]);
-    what = names.length > 3 ? `修改了「${names.slice(0, 3).join("、")}」等${names.length}项` : `修改了「${names.join("、")}」`;
+/* ---------------- 两张薪资报表：按裁床单看 / 计件明细 ----------------
+ * 两张表跟薪资列表是同一笔账，只是把 WAGE_EXPR 换个维度汇总。 */
+
+// 按裁床单汇总：这个月每张裁床单发出去多少计件工资，已结多少、还欠多少
+router.get("/payroll/by-order", A.authRequired, A.managerRequired, async (req, res) => {
+  const range = readRange(req.query);
+  if (!range) return res.status(400).json({ error: "缺少月份或日期区间" });
+  // 「裁床」框搜床次 / 制单号，「款式」框搜款名 / 款号，跟车间报号的习惯一致
+  const where = ["s.date >= ?", "s.date <= ?"], args = [range.from, range.to];
+  const bedKw = String(req.query.bedKw || "").trim();
+  const styleKw = String(req.query.styleKw || "").trim();
+  if (bedKw) {
+    if (/^\d+$/.test(bedKw)) { where.push("(o.bed_no = ? OR o.doc_no = ?)"); args.push(Number(bedKw), bedKw); }
+    else { where.push("o.doc_no LIKE ?"); args.push(`%${bedKw}%`); }
   }
-  const targetLabel = monthChip(month);
-  await notifyUsers([userId], `${req.user.name} 在你${targetLabel}里${what}`, "/payroll", req.user.id,
-    { actorName: req.user.name, targetLabel, what });
-  res.json(Object.assign({ month, userId }, await payrollFor(userId, month)));
+  if (styleKw) { where.push("(st.code LIKE ? OR st.name LIKE ?)"); args.push(`%${styleKw}%`, `%${styleKw}%`); }
+  const rows = await db.prepare(`
+    SELECT s.order_id, o.doc_no, o.bed_no, o.cut_date, o.total_qty,
+      st.code AS style_code, st.name AS style_name,
+      ${WAGE_COLS},
+      COUNT(*) AS records, COUNT(DISTINCT s.user_id) AS workers, COALESCE(SUM(s.qty),0) AS qty
+    FROM jj_scan_records s
+      LEFT JOIN jj_processes p ON p.id = s.process_id
+      LEFT JOIN jj_cut_orders o ON o.id = s.order_id
+      LEFT JOIN jj_styles st ON st.id = o.style_id
+    WHERE ${where.join(" AND ")}
+    GROUP BY s.order_id, o.doc_no, o.bed_no, o.cut_date, o.total_qty, st.code, st.name
+    ORDER BY o.cut_date IS NULL, o.cut_date DESC, o.bed_no DESC
+  `).all(...args);
+  res.json({
+    month: req.query.month || rangeMonth(range.from, range.to), from: range.from, to: range.to,
+    orders: rows.map((r) => Object.assign(splitOf(r), {
+      orderId: r.order_id, docNo: r.doc_no, bedNo: r.bed_no, cutDate: r.cut_date,
+      styleCode: r.style_code, styleName: r.style_name, totalQty: r.total_qty,
+      records: Number(r.records) || 0, workers: Number(r.workers) || 0, qty: Number(r.qty) || 0
+    }))
+  });
+});
+
+// 计件明细：一条打点一行。按月 + 员工 / 裁床单 / 已结未结 / 关键词筛，分页
+const DETAIL_PAGE_SIZE = 50;
+// 导出时不分页，一次把筛出来的全给前端。封顶是防内存炸：正常一个月几千条，
+// 真到两万条说明月份选错了或者该按员工分批导
+const DETAIL_EXPORT_MAX = 20000;
+router.get("/payroll/details", A.authRequired, A.managerRequired, async (req, res) => {
+  const { userId, orderId, status, kw } = req.query;
+  const range = readRange(req.query);
+  if (!range) return res.status(400).json({ error: "缺少月份或日期区间" });
+  const exporting = req.query.all === "1";
+  const page = Math.max(1, Number(req.query.page) || 1);
+  const where = ["s.date >= ?", "s.date <= ?"], args = [range.from, range.to];
+  if (userId) { where.push("s.user_id = ?"); args.push(userId); }
+  if (orderId === "none") where.push("s.order_id IS NULL");
+  else if (orderId) { where.push("s.order_id = ?"); args.push(orderId); }
+  if (status === "settled") where.push("s.settle_id IS NOT NULL");
+  else if (status === "unsettled") where.push("s.settle_id IS NULL");
+  if (kw && String(kw).trim()) {
+    const like = "%" + String(kw).trim() + "%";
+    where.push(`(u.name LIKE ? OR st.code LIKE ? OR st.name LIKE ?
+      OR COALESCE(cop.name, sp.name, pr.name) LIKE ? OR o.doc_no LIKE ? OR b.ticket_no LIKE ?)`);
+    args.push(like, like, like, like, like, like);
+  }
+  const FROM = `FROM jj_scan_records s
+    JOIN users u ON u.id = s.user_id
+    LEFT JOIN jj_cut_order_processes cop ON cop.id = s.order_process_id
+    LEFT JOIN jj_style_processes sp ON sp.id = s.process_id
+    LEFT JOIN jj_processes pr ON pr.id = s.process_id
+    LEFT JOIN jj_cut_bundles b ON b.id = s.bundle_id
+    LEFT JOIN jj_cut_orders o ON o.id = s.order_id
+    LEFT JOIN jj_styles st ON st.id = o.style_id
+    WHERE ` + where.join(" AND ");
+  const PRICE = "COALESCE(s.unit_price, pr.unit_price, 0)";
+
+  const [cnt, sum, rows] = await Promise.all([
+    db.prepare("SELECT COUNT(*) AS n " + FROM).get(...args),
+    db.prepare(`SELECT COALESCE(SUM(s.qty * ${PRICE}),0) AS w,
+      COALESCE(SUM(CASE WHEN s.settle_id IS NOT NULL THEN s.qty * ${PRICE} ELSE 0 END),0) AS settled
+      ` + FROM).get(...args),
+    db.prepare(`SELECT s.id, s.qty, s.date, s.created_at, s.settle_id, ${PRICE} AS price,
+      u.name AS user_name, COALESCE(cop.name, sp.name, pr.name) AS process_name,
+      b.bundle_no, b.ticket_no, b.color, b.size, b.qty AS bundle_qty,
+      o.doc_no, o.bed_no, st.code AS style_code, st.name AS style_name
+      ` + FROM + " ORDER BY s.created_at DESC LIMIT ? OFFSET ?")
+      .all(...args, exporting ? DETAIL_EXPORT_MAX : DETAIL_PAGE_SIZE, exporting ? 0 : (page - 1) * DETAIL_PAGE_SIZE)
+  ]);
+  res.json({
+    month: req.query.month || rangeMonth(range.from, range.to), from: range.from, to: range.to,
+    page: exporting ? 1 : page, pageSize: exporting ? DETAIL_EXPORT_MAX : DETAIL_PAGE_SIZE,
+    truncated: exporting && Number(cnt && cnt.n) > DETAIL_EXPORT_MAX,
+    total: Number(cnt && cnt.n) || 0,
+    sum: splitOf(sum),
+    rows: rows.map((r) => Object.assign(r, {
+      settled: !!r.settle_id,
+      amount: Math.round((Number(r.qty) || 0) * (Number(r.price) || 0) * 100) / 100
+    }))
+  });
+});
+
+/* ---------------- 结算：把「已经发过钱」的打点记录标出来 ----------------
+ * 一次结算写一行 jj_wage_settlements，被它收走的打点记录 settle_id 指回这一行。
+ * 所以「待结算」永远 = 这个月所有打点 - 已被某次结算收走的打点，不会重复发钱。 */
+
+// 先建结算单再认领记录：UPDATE ... WHERE settle_id IS NULL 是原子的，
+// 结算的同时有人在打点也不会把新记录算进来或漏掉（它们留给下一次结算）。
+// range = {from,to}；结算单上记的 month 取区间开始那个月（结算记录页按月查）
+async function settleOne(userId, range, operatorId) {
+  const id = uid();
+  const month = range.from.slice(0, 7);
+  await db.prepare(`INSERT INTO jj_wage_settlements
+    (id,user_id,month,period_from,period_to,amount,record_count,created_by,created_at)
+    VALUES(?,?,?,?,?,0,0,?,?)`).run(id, userId, month, range.from, range.to, operatorId, Date.now());
+  const claimed = await db.prepare(
+    "UPDATE jj_scan_records SET settle_id=? WHERE user_id=? AND date >= ? AND date <= ? AND settle_id IS NULL")
+    .run(id, userId, range.from, range.to);
+  if (!claimed.affectedRows) {
+    await db.prepare("DELETE FROM jj_wage_settlements WHERE id=?").run(id);
+    return null;   // 没有待结算的记录，不留空结算单
+  }
+  const sum = await db.prepare(
+    `SELECT COALESCE(SUM(${WAGE_EXPR}),0) AS amount, COUNT(*) AS n ${WAGE_FROM} WHERE s.settle_id = ?`).get(id);
+  await db.prepare("UPDATE jj_wage_settlements SET amount=?, record_count=? WHERE id=?")
+    .run(Number(sum.amount) || 0, Number(sum.n) || 0, id);
+  return await db.prepare("SELECT * FROM jj_wage_settlements WHERE id=?").get(id);
+}
+
+// 一次结一个人或一批人（薪资页的「结算」和「批量结算」走同一个接口）
+router.post("/payroll/settle", A.authRequired, A.managerRequired, async (req, res) => {
+  const range = readRange(req.body || {});
+  const ids = Array.isArray(req.body && req.body.userIds) ? req.body.userIds
+    : (req.body && req.body.userId ? [req.body.userId] : []);
+  if (!range || !ids.length) return res.status(400).json({ error: "缺少员工/日期区间" });
+  const done = [];
+  for (const userId of ids) {
+    const row = await settleOne(userId, range, req.user.id);
+    if (row) done.push(row);
+  }
+  if (!done.length) return res.status(400).json({ error: "这些人在这段时间都没有待结算的工资" });
+  const total = done.reduce((n, r) => n + Number(r.amount || 0), 0);
+  const label = rangeMonth(range.from, range.to) || `${range.from} ~ ${range.to}`;
+  await logOp(req.user.id, `结算 ${label} 工资：${done.length} 人，合计 ${total.toFixed(2)} 元`, "pay");
+  const targetLabel = rangeMonth(range.from, range.to) ? monthChip(rangeMonth(range.from, range.to)) : "计件工资";
+  await notifyUsers(done.map((r) => r.user_id),
+    `${req.user.name} 结算了你的${targetLabel}`, "/payroll", req.user.id,
+    { actorName: req.user.name, targetLabel, what: "结算了这个月的计件工资" });
+  res.json({ settlements: done, total });
+});
+
+// 结算记录：默认看某个月结的，不传月份就看最近 100 条
+router.get("/payroll/settlements", A.authRequired, A.managerRequired, async (req, res) => {
+  const { month, from, to } = req.query;
+  // 结算日期筛的是「什么时候点的结算」(created_at)，跟结的是哪段工期(period_from/to)不是一回事
+  const where = [], args = [];
+  if (from) { where.push("st.created_at >= ?"); args.push(new Date(String(from) + "T00:00:00").getTime()); }
+  if (to) { where.push("st.created_at <= ?"); args.push(new Date(String(to) + "T23:59:59.999").getTime()); }
+  if (!from && !to && month) { where.push("st.month = ?"); args.push(month); }
+  const rows = await db.prepare(`
+    SELECT st.*, u.name AS user_name, u.phone AS user_phone, op.name AS operator_name
+    FROM jj_wage_settlements st
+    LEFT JOIN users u ON u.id = st.user_id
+    LEFT JOIN users op ON op.id = st.created_by
+    ${where.length ? "WHERE " + where.join(" AND ") : ""}
+    ORDER BY st.created_at DESC LIMIT 200`).all(...args);
+  res.json({ month: month || null, from: from || null, to: to || null, settlements: rows });
+});
+
+// 取消结算：把这次收走的记录放回待结算，再删掉结算单
+router.delete("/payroll/settlements/:id", A.authRequired, A.managerRequired, async (req, res) => {
+  const st = await db.prepare("SELECT * FROM jj_wage_settlements WHERE id=?").get(req.params.id);
+  if (!st) return res.status(404).json({ error: "结算记录不存在" });
+  await db.prepare("UPDATE jj_scan_records SET settle_id=NULL WHERE settle_id=?").run(st.id);
+  await db.prepare("DELETE FROM jj_wage_settlements WHERE id=?").run(st.id);
+  await logOp(req.user.id, `取消 ${st.month} 的一笔结算：${Number(st.amount).toFixed(2)} 元`, "pay");
+  const targetLabel = monthChip(st.month);
+  await notifyUsers([st.user_id], `${req.user.name} 取消了你的${targetLabel}结算`, "/payroll", req.user.id,
+    { actorName: req.user.name, targetLabel, what: "取消了这个月的一笔结算" });
+  res.json({ ok: true });
 });
 
 module.exports = router;

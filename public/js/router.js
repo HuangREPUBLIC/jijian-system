@@ -2,15 +2,18 @@
 // 路由与返回键：每页记一条历史，浮层（弹窗/大图/表单）多垫一条，返回键先关浮层；go() 切页。
 
 /* ---- 页面渲染 ---- */
-const SUB_VIEWS = { processes: "home", styles: "home", styleprocs: "home", attendance: "home", efficiency: "home",
-  scanlog: "home", payroll: "home", notifs: "mine",
+const SUB_VIEWS = { processes: "home", styles: "home", styleprocs: "styles",
+  payroll: "home", settlements: "payroll", paybed: "payroll", paydetail: "payroll", payflow: "paydetail", notifs: "mine",
+  cutstat: "cutorders", yield: "prodcut", prodcut: "home", prodstyle: "prodcut",
+  admin: "home", roles: "home", depts: "home", roleauth: "roles",
+  colors: "home", sizes: "home", flags: "home", oplog: "home", tickdesign: "home",
   cutorders: "home", cutform: "styles", cutview: "cutorders", cutprint: "cutorders",
-  cutprogress: "cutorders", bundleprogress: "cutprogress", procprogress: "cutprogress" };
-const VIEW_SET = { home: 1, scan: 1, mine: 1, admin: 1, processes: 1, styles: 1, styleprocs: 1, attendance: 1,
-  efficiency: 1, scanlog: 1, payroll: 1, notifs: 1, cutorders: 1, cutform: 1, cutview: 1, cutprint: 1,
+  cutprogress: "prodcut", bundleprogress: "cutprogress", procprogress: "cutprogress" };
+const VIEW_SET = { home: 1, scan: 1, mine: 1, admin: 1, processes: 1, styles: 1, styleprocs: 1,
+  prodcut: 1, prodstyle: 1, tickdesign: 1, payroll: 1, settlements: 1, paybed: 1, paydetail: 1, payflow: 1, notifs: 1, cutstat: 1, yield: 1, roles: 1, depts: 1, roleauth: 1, colors: 1, sizes: 1, flags: 1, oplog: 1, cutorders: 1, cutform: 1, cutview: 1, cutprint: 1,
   cutprogress: 1, bundleprogress: 1, procprogress: 1 };
 // 这几个页面离了 id 没东西可看，URL 里缺 id 时退回上级
-const NEEDS_ID = { styleprocs: 1, cutform: 1, cutview: 1, cutprint: 1, cutprogress: 1, bundleprogress: 1, procprogress: 1 };
+const NEEDS_ID = { roleauth: 1, styleprocs: 1, cutform: 1, cutview: 1, cutprint: 1, cutprogress: 1, bundleprogress: 1, procprogress: 1 };
 
 // history.back() 是异步的，紧跟着的历史操作要排到它完成之后，H.exec 负责排队
 const H = {
@@ -83,22 +86,30 @@ window.addEventListener("popstate", (e) => {
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if (lightbox || modalState) { closeTopOverlay(false); e.preventDefault(); }
+    else if (userMenuOpen) A.toggleUserMenu();
     else if (notifPanelOpen) A.toggleNotifPanel();
     return;
   }
   if (lightbox && (e.key === "ArrowLeft" || e.key === "ArrowRight")) { A.lbStep(e.key === "ArrowLeft" ? -1 : 1); e.preventDefault(); }
+  // 菲票设计器：选中组件后按 Delete 删掉。焦点在输入框里时不接管，否则删不了字
+  if ((e.key === "Delete" || e.key === "Backspace") && route.v === "tickdesign" && state.td.sel !== null
+    && !modalState && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || "")) {
+    A.tdRm(); e.preventDefault();
+  }
 });
 
 function go(v, id, opt) {
   const o = opt || {};
   if (!VIEW_SET[v]) { v = "home"; id = null; }
+  // 只读账号就算拿到深链接也进不了编菲表单（后端也会拒，这里只是不让人白填一遍）
+  if (v === "cutform" && me() && !can("cut.create")) { v = "styles"; id = null; }
   id = id || null;
   const same = route.v === v && route.id === id, y = window.scrollY;
   if (state.scan.camOn && v !== "scan") A.stopCamera();
   if (v !== "processes") { state.tplEditing = null; }
   if (v !== "styles") { styleForm = null; clearPhotoDraft(); }
   if (!same) Object.keys(state.optUI).forEach(k => { state.optUI[k] = { open: false, kw: "" }; });
-  notifPanelOpen = false;
+  notifPanelOpen = false; userMenuOpen = false;
   route = { v, id };
   lightbox = null; renderLightbox();
   modalState = null; renderModal();

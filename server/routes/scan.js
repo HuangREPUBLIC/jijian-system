@@ -8,6 +8,7 @@ const cutting = require("../routes_cutting");
 const { resolvePrice } = require("../pricing");
 const { cnToday } = require("../daytime");
 const { wrapAsync } = require("../async_router");
+const { getFlags } = require("./shared");
 
 const router = express.Router();
 wrapAsync(router, ["get", "post", "put", "patch", "delete", "all"]);
@@ -147,7 +148,7 @@ router.get("/scan", A.authRequired, async (req, res) => {
   const { date } = req.query;
   let userId = req.query.userId;
   if (!userId) userId = req.user.id;
-  if (userId !== req.user.id && !A.canActAsAdmin(req.user)) return res.status(403).json({ error: "没有权限查看他人记录" });
+  if (userId !== req.user.id && !A.isManager(req.user)) return res.status(403).json({ error: "没有权限查看他人记录" });
   // 带出可读的工序名：扫扎产生的记录 process_id 指向 jj_style_processes，
   // 在 jj_processes 里没有对应行，只查工序模板的话前端只能显示一串 id。
   const SEL = `SELECT r.*, cop.name AS cop_name, sp.name AS sp_name, p.name AS proc_name,
@@ -169,7 +170,7 @@ router.get("/scan", A.authRequired, async (req, res) => {
 router.delete("/scan/:id", A.authRequired, async (req, res) => {
   const r = await db.prepare("SELECT * FROM jj_scan_records WHERE id=?").get(req.params.id);
   if (!r) return res.status(404).json({ error: "记录不存在" });
-  if (r.user_id !== req.user.id && !A.canActAsAdmin(req.user)) return res.status(403).json({ error: "没有权限删除" });
+  if (r.user_id !== req.user.id && !A.isManager(req.user)) return res.status(403).json({ error: "没有权限删除" });
   await db.prepare("DELETE FROM jj_scan_records WHERE id=?").run(r.id);
   res.json({ ok: true });
 });
@@ -202,12 +203,14 @@ router.get("/scan-all", A.authRequired, async (req, res) => {
   const rows = await db.prepare(
     SEL + where.join(" AND ") + " ORDER BY s.created_at DESC LIMIT " + (date ? 500 : 300)).all(...args);
 
+  const hide = !seeAll && (await getFlags()).hidePrice;
   res.json({
     scope: seeAll ? "all" : "mine",
     records: rows.map((r) => Object.assign(r, {
       process_name: r.cop_name || r.sp_name || r.proc_name || "自由打点",
       // 工序上关了"显示工价"就连带不报金额，跟打点页/菲票上的口径保持一致
-      amount: r.show_price === 0 ? null
+      // （「配置信息」里关掉工价显示配置之后这条隐藏就不生效）
+      amount: (hide && r.show_price === 0) ? null
         : Math.round((Number(r.qty) || 0) * (Number(r.unit_price) || 0) * 100) / 100
     }))
   });

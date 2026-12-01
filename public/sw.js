@@ -1,11 +1,11 @@
 // 改了前端就把版本号 +1，旧缓存会被丢弃
-const CACHE = "jijian-v10";
+const CACHE = "jijian-v39";
 const SHELL = [
   "/", "/index.html", "/styles.css", "/js/util.js", "/js/brand.js", "/js/state.js", "/js/api.js",
   "/js/ui.js", "/js/parts.js", "/js/photos.js", "/js/viewer.js", "/js/router.js", "/js/shell.js",
   "/js/auth.js", "/js/home.js", "/js/scan.js", "/js/notifs.js", "/js/processes.js", "/js/proc_editor.js",
   "/js/styles.js", "/js/style_options.js", "/js/cut_form.js", "/js/cut_orders.js", "/js/cut_print.js",
-  "/js/cut_progress.js", "/js/attendance.js", "/js/efficiency.js", "/js/scanlog.js", "/js/admin.js",
+  "/js/cut_progress.js", "/js/tick_design.js", "/js/admin.js", "/js/org.js", "/js/settings.js", "/js/oplog.js", "/js/payreport.js", "/js/stats.js",
   "/js/payroll.js", "/js/mine.js", "/js/pull_refresh.js", "/js/pwa.js", "/js/boot.js", "/jsQR.js",
   "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png"
 ];

@@ -110,7 +110,7 @@ function layoutViewer() {
   V.el.querySelector(".lb-dots").innerHTML = n > 1 && n <= 9 ? lb.photos.map((_, k) => `<i class="${k === lb.i ? "on" : ""}"></i>`).join("") : "";
   V.el.querySelector(".lb-nav.prev").hidden = lb.i <= 0;
   V.el.querySelector(".lb-nav.next").hidden = lb.i >= n - 1;
-  V.el.querySelector(".lb-acts").innerHTML = lb.ctx ? `
+  V.el.querySelector(".lb-acts").innerHTML = lb.ctx && can("style.edit") ? `
     <button type="button" class="lb-act" ${lb.i === 0 ? "disabled" : ""} onclick="A.lbSetCover()">${lb.i === 0 ? "当前是封面" : "设为封面"}</button>
     <button type="button" class="lb-act danger" onclick="A.lbDelete()">${icon("trash")}<span>删除</span></button>` : "";
 }

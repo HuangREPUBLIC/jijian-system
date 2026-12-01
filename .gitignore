@@ -4,6 +4,3 @@ data/
 .DS_Store
 .env
 .omc/
-
-# 含真实在职员工姓名/手机号，部署时一次性导入用，不开源
-server/daka_seed.json

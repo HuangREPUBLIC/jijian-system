@@ -80,11 +80,36 @@ async function call(method, p, token, body) {
   const list = await call("GET", "/cut-orders?kw=FC3390", aT);
   ok(list.status === 200 && list.j.list.length >= 2, "按款号搜索裁床单");
   ok(list.j.list[0].style_code === "FC3390 裤", "列表带出款号");
+  ok(typeof list.j.total === "number" && list.j.total >= 2, "列表回传总条数，供前端翻页");
+
+  // 列表页要显示的那几列，接口得给齐
+  const one = list.j.list[0];
+  ok(one.seq > 0, "每张裁床单有床ID（车间口头报号用，随机 id 报不出来）");
+  ok(one.total_bundles >= 0 && one.total_qty >= 0 && "customer" in one && "bed_note" in one,
+    "列表带出扎数 / 数量 / 客户名称 / 裁床备注");
+
+  // 三个独立筛选框
+  const f = async (q) => (await call("GET", "/cut-orders?" + q, aT)).j.list;
+  ok((await f("styleKw=FC3390")).length >= 2, "按款名/款号筛");
+  ok((await f("styleKw=绝不存在的款")).length === 0, "款名筛不到就返回空");
+  ok((await f(`docKw=${one.seq}`)).some((o) => o.id === one.id), "按床ID能搜到那张单");
+  // 纯数字必须精确匹配：制单号里含同样的数字时，LIKE 会把整页都捞回来
+  const digit = String(one.seq);
+  const byDigit = await f("docKw=" + digit);
+  ok(byDigit.every((o) => String(o.seq) === digit || String(o.bed_no) === digit || o.doc_no === digit),
+    "纯数字搜裁床单走精确匹配，不会被制单号里的同一个数字带出无关的单");
+  ok((await f("docKw=99999999")).length === 0, "搜一个不存在的号返回空");
+
+  // 分页不重叠
+  const pg1 = await f("limit=1&offset=0"), pg2 = await f("limit=1&offset=1");
+  ok(pg1.length === 1 && pg2.length === 1 && pg1[0].id !== pg2[0].id, "分页的两页内容不重复");
 
   // —— 软删 ——
   ok((await call("DELETE", `/cut-orders/${copied.j.order.id}`, aT)).status === 200, "管理员能删裁床单");
   const afterDel = await call("GET", "/cut-orders?kw=FC3390", aT);
   ok(!afterDel.j.list.some(o => o.id === copied.j.order.id), "删掉的单不再出现在列表里");
+  ok(!(await call("GET", `/cut-orders?docKw=${copied.j.order.seq || 0}`, aT)).j.list
+    .some(o => o.id === copied.j.order.id), "按床ID也搜不到已删的单");
 
   // —— 工序编辑器：整套覆盖保存，工序名自由输入（不依赖工序模板） ——
   const st2 = await call("POST", "/styles", aT, { name: "PRINCIPE LITE", code: "FC3456" });
@@ -117,7 +142,34 @@ async function call(method, p, token, body) {
   ok(tpl.status === 200 && tpl.j.template.id, "保存工序模板");
   const tpls = await call("GET", "/process-templates", aT);
   ok(tpls.j.list.some(t => t.name === "标准两道" && Array.isArray(t.items)), "模板列表带出 items 数组");
-  ok((await call("DELETE", `/process-templates/${tpl.j.template.id}`, aT)).status === 200, "删除工序模板");
+
+  // 改模板是就地改，不再是删旧建新，所以 id 不变
+  const tplId = tpl.j.template.id;
+  const put = await call("PUT", `/process-templates/${tplId}`, aT, {
+    name: "标准两道（改）", items: [{ name: "锁边", priceMode: "default", unitPrice: 2, showPrice: true }]
+  });
+  ok(put.status === 200, "就地改工序模板");
+  const afterPut = (await call("GET", "/process-templates", aT)).j.list.find(t => t.id === tplId);
+  ok(afterPut && afterPut.name === "标准两道（改）" && afterPut.items[0].name === "锁边", "改完名字和工序都变了，id 没变");
+  ok((await call("PUT", "/process-templates/不存在", aT, { name: "x", items: [{ name: "a" }] })).status === 404,
+    "改不存在的模板返回 404");
+  ok((await call("PUT", `/process-templates/${tplId}`, aT, { name: "", items: [{ name: "a" }] })).status === 400,
+    "模板名字空着不给改");
+
+  // 默认模板：全厂只有一个
+  const tpl2 = await call("POST", "/process-templates", aT, {
+    name: "另一套", items: [{ name: "钉扣", priceMode: "default", unitPrice: 1, showPrice: true }]
+  });
+  ok((await call("POST", `/process-templates/${tplId}/default`, aT)).status === 200, "设为默认模板");
+  let after = (await call("GET", "/process-templates", aT)).j.list;
+  ok(after[0].id === tplId && after[0].isDefault === true, "默认模板排在最前面并带标记");
+  ok((await call("POST", `/process-templates/${tpl2.j.template.id}/default`, aT)).status === 200, "改设另一个为默认");
+  after = (await call("GET", "/process-templates", aT)).j.list;
+  ok(after.filter(t => t.isDefault).length === 1 && after[0].id === tpl2.j.template.id, "默认只能有一个，旧的让出来");
+  ok((await call("POST", "/process-templates/不存在/default", aT)).status === 404, "把不存在的模板设默认返回 404");
+  await call("DELETE", `/process-templates/${tpl2.j.template.id}`, aT);
+
+  ok((await call("DELETE", `/process-templates/${tplId}`, aT)).status === 200, "删除工序模板");
 
   // —— 重号阻断：自定义扎号与自动编号撞号，路由层必须拦截 ——
   const dupNoBody = {
@@ -264,9 +316,26 @@ async function call(method, p, token, body) {
   // —— 生产管理概览 ——
   const ov = await call("GET", "/production/overview?range=month", aT);
   ok(ov.status === 200 && typeof ov.j.completed === "number" && typeof ov.j.inProduction === "number", "生产概览返回已完成/生产中件数");
+  const ovRange = await call("GET", "/production/overview?range=today&from=2026-09-01&to=2026-09-30", aT);
+  ok(ovRange.status === 200 && ovRange.j.from === "2026-09-01" && ovRange.j.to === "2026-09-30",
+    "生产概览给了起止日期就按自定义区间算，不再看 range");
   const byStyle = await call("GET", "/production/by-style?kw=FC3456", aT);
   ok(byStyle.status === 200 && byStyle.j.list.length >= 1, "按款看有数据");
   ok(byStyle.j.list[0].sheet_count >= 1 && byStyle.j.list[0].total_qty > 0, "按款看带出裁床单数与总件数");
+  ok(/^\d{4}-\d{2}-\d{2}$/.test(byStyle.j.list[0].last_cut_date || ""), "按款看带出最近裁床日期");
+
+  // —— 交货日期筛选 + 合计（裁床查看那张表要的） ——
+  // orderId 这张单 PATCH 过，交货日期已经是 2026-09-20
+  const shipHit = await call("GET", "/cut-orders?shipFrom=2026-09-20&shipTo=2026-09-20&summary=1", aT);
+  ok(shipHit.status === 200 && shipHit.j.list.every(o => o.ship_date === "2026-09-20"), "按交货日期筛裁床单");
+  ok(shipHit.j.list.some(o => o.id === orderId), "交货日期命中的单在结果里");
+  ok(shipHit.j.sumQty === shipHit.j.list.reduce((n, o) => n + Number(o.total_qty), 0),
+    "summary=1 给出整个筛选结果的总件数");
+  ok(typeof shipHit.j.sumDone === "number" && shipHit.j.sumDone >= 0, "summary=1 给出已完成件数");
+  ok((await call("GET", "/cut-orders?shipFrom=2099-01-01", aT)).j.list.length === 0, "交货日期筛过头是空列表");
+  ok((await call("GET", "/cut-orders?limit=1", aT)).j.sumQty === undefined, "不带 summary 就不白算合计");
+  ok((await call("GET", "/production/by-style?shipFrom=2099-01-01", aT)).j.list.length === 0,
+    "按款看也认交货日期筛选");
 
   // —— T13 代打点分岗单价：取价用被代打点人的岗位，不是操作者的 ——
   const st3 = await call("POST", "/styles", aT, { name: "代打点测试款", code: "FC9999" });
@@ -301,6 +370,170 @@ async function call(method, p, token, body) {
   const pdBadPicks = await call("GET", `/cut-orders/${orderId}/print-data?picks=abc`, aT);
   ok(pdBadPicks.status === 400, "picks 全部解析不出有效扎号时返回400，不能悄悄退化成打印全部扎");
   ok((await call("GET", `/cut-orders/${orderId}/print-data`, wT)).status === 403, "计件工不能取打印数据");
+
+  // —— T11 工资结算：已结/待结、重复结算、结算后再打点、取消结算 ——
+  const sumOf = async () => (await call("GET", "/payroll/summary?month=2026-09", aT)).j.list.find(r => r.userId === wkId);
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+
+  const pay0 = await sumOf();
+  ok(pay0 && pay0.pieceWage > 0, "薪资汇总里计件工有计件工资");
+  ok(pay0.settled === 0 && near(pay0.unsettled, pay0.pieceWage), "结算前：已结算 0，待结算 = 计件合计");
+
+  const st1 = await call("POST", "/payroll/settle", aT, { userId: wkId, month: "2026-09" });
+  ok(st1.status === 200 && st1.j.settlements.length === 1, "结算生成一条结算记录");
+  ok(near(st1.j.total, pay0.pieceWage), "结算金额 = 结算前的待结算金额");
+
+  const pay1 = await sumOf();
+  ok(near(pay1.settled, pay0.pieceWage) && pay1.unsettled === 0, "结算后：全进已结算，待结算归零");
+  ok(near(pay1.pieceWage, pay0.pieceWage), "结算不改变计件合计");
+
+  ok((await call("POST", "/payroll/settle", aT, { userId: wkId, month: "2026-09" })).status === 400,
+    "没有待结算的记录时不能重复结算（不会重复发钱）");
+
+  // 结算之后再打的点要进待结算，不能被上一次结算吃掉
+  await call("POST", "/scan", wT, { orderId: so, bundleNo: 1, orderProcessId: procIron.id, qty: 1, date: "2026-09-09" });
+  const pay2 = await sumOf();
+  ok(near(pay2.settled, pay1.settled) && pay2.unsettled > 0, "结算后新打的点算作待结算");
+
+  const stList = await call("GET", "/payroll/settlements?month=2026-09", aT);
+  ok(stList.status === 200 && stList.j.settlements.length === 1, "结算记录列表拿得到这一条");
+  ok(stList.j.settlements[0].user_name === "计件工小王" && stList.j.settlements[0].operator_name === "裁床管理员",
+    "结算记录带上了员工姓名和操作人");
+  ok(stList.j.settlements[0].record_count > 0, "结算记录里有结算条数");
+  ok(stList.j.settlements[0].user_phone, "结算记录带上手机号");
+  ok(stList.j.settlements[0].period_from === "2026-09-01" && stList.j.settlements[0].period_to === "2026-09-30",
+    "结算记录记下了结的是哪一段工期");
+  const today = new Date(), d2 = (n) => String(n).padStart(2, "0");
+  const todayStr = `${today.getFullYear()}-${d2(today.getMonth() + 1)}-${d2(today.getDate())}`;
+  ok((await call("GET", `/payroll/settlements?from=${todayStr}&to=${todayStr}`, aT)).j.settlements.length === 1,
+    "按结算日期（今天结的）筛得到");
+  ok((await call("GET", "/payroll/settlements?from=2000-01-01&to=2000-01-02", aT)).j.settlements.length === 0,
+    "结算日期筛过头是空列表");
+
+  ok((await call("DELETE", `/payroll/settlements/${st1.j.settlements[0].id}`, wT)).status === 403, "计件工不能取消结算");
+  ok((await call("POST", "/payroll/settle", wT, { userId: wkId, month: "2026-09" })).status === 403, "计件工不能结算");
+
+  ok((await call("DELETE", `/payroll/settlements/${st1.j.settlements[0].id}`, aT)).status === 200, "取消结算");
+  const pay3 = await sumOf();
+  ok(pay3.settled === 0 && near(pay3.unsettled, pay3.pieceWage), "取消后钱全回到待结算");
+  ok((await call("GET", "/payroll/settlements?month=2026-09", aT)).j.settlements.length === 0, "结算记录已删掉");
+  ok((await call("DELETE", `/payroll/settlements/${st1.j.settlements[0].id}`, aT)).status === 404, "取消不存在的结算返回404");
+
+  // —— T11b 薪资列表：日期区间筛选 + 区间结算 ——
+  // 结算按区间收走打点记录，区间外的一分都不能动，否则就是真的发错钱
+  const rangeSum = async (q) => (await call("GET", "/payroll/summary?" + q, aT)).j;
+  const wkOf = (j) => j.list.find((r) => r.userId === wkId);
+
+  const whole = await rangeSum("from=2026-09-01&to=2026-09-30");
+  ok(near(wkOf(whole).pieceWage, pay3.pieceWage), "日期区间查出来的计件 = 按月查的计件");
+  ok(whole.month === "2026-09", "区间正好是整月时回传 month（导出文件名用它）");
+  ok((await rangeSum("from=2026-09-01&to=2026-09-15")).month === null, "区间不是整月时 month 为 null");
+  ok(whole.totals && near(whole.totals.pieceWage, whole.list.reduce((n, r) => n + r.pieceWage, 0)),
+    "汇总条的计件合计 = 各行之和");
+
+  const wkRow = wkOf(whole);
+  ok(wkRow.phone && wkRow.roleLabel !== undefined && wkRow.active === true, "薪资行带上手机/岗位/在职状态");
+  ok(wkRow.doneQty > 0, "薪资行带上完成件数");
+  ok(wkRow.noPriceQty >= 0 && wkRow.noPriceQty <= wkRow.doneQty, "无单价件数不会超过完成件数");
+
+  // 这段时间没干活、也没有调整项的人不列出来，否则全厂几十号人满屏都是 0
+  ok(!wkOf(await rangeSum("from=2020-01-01&to=2020-01-02")), "区间内没打点的人不出现在薪资列表里");
+  ok((await rangeSum("from=2020-01-01&to=2020-01-02")).totals.pieceWage === 0, "空区间的合计为 0");
+
+  // 按款式/裁床单筛
+  ok(wkOf(await rangeSum(`from=2026-09-01&to=2026-09-30&orderId=${so}`)).pieceWage > 0, "按裁床单筛能查到工资");
+  ok((await rangeSum("from=2026-09-01&to=2026-09-30&orderId=nope")).list.length === 0, "筛一个不存在的裁床单，结果为空");
+
+  // 区间结算：只收走区间内的记录。测试数据的打点都在 2026-09-09，
+  // 所以用「边界刚好把 09-09 排除在外」来卡 off-by-one——这种错会让人少拿一天的工钱
+  const sep = () => rangeSum("from=2026-09-01&to=2026-09-30").then(wkOf);
+  const before9 = await sep();
+  ok(before9.unsettled > 0, "九月有待结算的工资可供测试");
+
+  ok(!wkOf(await rangeSum("from=2026-09-01&to=2026-09-08")), "区间止于 09-08 时查不到 09-09 的打点");
+  ok((await call("POST", "/payroll/settle", aT, { userId: wkId, from: "2026-09-01", to: "2026-09-08" })).status === 400,
+    "区间里没有待结算记录时不结算，不会凭空生成一张空结算单");
+  const untouched = await sep();
+  ok(near(untouched.unsettled, before9.unsettled), "上面那次失败的结算没动到九月的钱");
+
+  ok(wkOf(await rangeSum("from=2026-09-09&to=2026-09-09")).unsettled > 0, "区间收到 09-09 当天（含首尾两端）就能查到");
+
+  const stR = await call("POST", "/payroll/settle", aT, { userId: wkId, from: "2026-09-01", to: "2026-09-30" });
+  ok(stR.status === 200, "按日期区间结算");
+  const after9 = await sep();
+  ok(after9.unsettled === 0 && near(after9.settled, before9.pieceWage), "区间内的工资全部结清");
+  ok((await call("POST", "/payroll/settle", aT, { userId: wkId })).status === 400, "不给月份也不给区间时报错");
+  await call("DELETE", `/payroll/settlements/${stR.j.settlements[0].id}`, aT);
+  ok(near((await sep()).unsettled, before9.unsettled), "取消后钱原样回到待结算");
+
+  // —— T12 两张薪资报表 ——
+  const byOrder = await call("GET", "/payroll/by-order?month=2026-09", aT);
+  ok(byOrder.status === 200 && byOrder.j.orders.length > 0, "按裁床单看拿得到");
+  const ord = byOrder.j.orders.find(o => o.orderId === so);
+  ok(ord && ord.bedNo === 21 && ord.styleCode === "FC3456", "带出床次和款号");
+  ok(ord.pieceWage > 0 && near(ord.settled + ord.unsettled, ord.pieceWage), "已结+待结=这张单的计件合计");
+  ok(ord.workers >= 1 && ord.records > 0 && ord.qty > 0, "带出人数、条数、件数");
+  // 按裁床单查看的两个筛选框
+  ok((await call("GET", "/payroll/by-order?month=2026-09&styleKw=FC3456", aT)).j.orders
+    .every(o => o.styleCode === "FC3456"), "按款式筛按裁床单看");
+  ok((await call("GET", "/payroll/by-order?month=2026-09&bedKw=21", aT)).j.orders
+    .every(o => o.bedNo === 21 || o.docNo === "21"), "按床次筛按裁床单看");
+  ok((await call("GET", "/payroll/by-order?month=2026-09&styleKw=不存在的款", aT)).j.orders.length === 0,
+    "筛不到就是空列表");
+
+  const det = await call("GET", "/payroll/details?month=2026-09", aT);
+  ok(det.status === 200 && det.j.rows.length > 0, "计件明细拿得到");
+  ok(near(det.j.sum.pieceWage, byOrder.j.orders.reduce((n, o) => n + o.pieceWage, 0)),
+    "明细合计 = 按裁床单看的合计（同一笔账）");
+  const row = det.j.rows.find(x => x.bundle_no);
+  ok(row && row.process_name && row.user_name, "每行带工序名和打点人");
+  ok(near(row.amount, row.qty * row.price), "金额 = 件数 × 单价");
+  ok(row.ticket_no && row.color !== undefined, "扫扎的明细带菲票号和颜色尺码");
+
+  const byOrderFilter = await call("GET", `/payroll/details?month=2026-09&orderId=${so}`, aT);
+  ok(byOrderFilter.j.rows.length > 0 && byOrderFilter.j.rows.every(x => x.bed_no === 21), "按裁床单筛明细");
+  const unsettled = await call("GET", "/payroll/details?month=2026-09&status=unsettled", aT);
+  ok(unsettled.j.rows.every(x => x.settled === false), "只看待结算");
+  ok((await call("GET", `/payroll/details?month=2026-09&userId=${wkId}`, aT)).j.rows
+    .every(x => x.user_name === "计件工小王"), "按员工筛明细");
+  ok((await call("GET", `/payroll/details?month=2026-09&kw=${encodeURIComponent("剪线")}`, aT)).j.rows
+    .every(x => x.process_name === "剪线"), "按关键词筛工序");
+  ok((await call("GET", "/payroll/details?month=2026-09&page=99", aT)).j.rows.length === 0, "翻过头是空列表");
+  ok((await call("GET", "/payroll/by-order?month=2026-09", wT)).status === 403, "计件工看不了按裁床单报表");
+  ok((await call("GET", "/payroll/details?month=2026-09", wT)).status === 403, "计件工看不了计件明细");
+
+  // —— T13 两张统计表 ——
+  const cs = await call("GET", `/cut-stats?ids=${orderId}`, aT);
+  ok(cs.status === 200 && cs.j.groups.length === 1, "裁床单统计按 id 取到单");
+  const g0 = cs.j.groups[0];
+  ok(g0.bedId && g0.bedNo, "一张单一张表，表头带床ID和床次");
+  ok(g0.colors.length === 2 && g0.sizes.length === 1, "矩阵的颜色尺码取自扎上的实际值");
+  ok(g0.colors.every(c => g0.sizes.reduce((n, z) => n + (g0.matrix[c][z] || 0), 0) === g0.colorTotals[c]),
+    "每行各格加起来 = 这个颜色的合计");
+  ok(g0.sizes.reduce((n, z) => n + g0.sizeTotals[z], 0) === g0.total, "每列合计加起来 = 总件数");
+
+  const csMulti = await call("GET", `/cut-stats?ids=${orderId},${so}`, aT);
+  ok(csMulti.j.groups.length === 2, "勾两张单就出两张表，不合并");
+  ok(csMulti.j.groups.find(g => g.id === orderId).total === g0.total, "分表里每张单只算自己的件数");
+
+  const csStyle = await call("GET", `/cut-stats?styleIds=${styleId}`, aT);
+  ok(csStyle.j.groups.length === 1 && csStyle.j.groups[0].bedId === null,
+    "按款式统计：一个款一张表，这个款下面的单合在一起，表头不带床号");
+  ok(csStyle.j.groups[0].total >= g0.total, "按款式的件数把这个款的所有单都算上了");
+  ok((await call("GET", "/cut-stats", aT)).status === 400, "一个都没勾时报错，不返回空报表");
+  ok((await call("GET", `/cut-stats?ids=${orderId}`, wT)).status === 403, "计件工看不了裁床单统计");
+
+  const yd = await call("GET", "/production/yield?from=2026-09-01&to=2026-09-30", aT);
+  ok(yd.status === 200 && yd.j.styles.length > 0, "产量统计拿得到");
+  const ys = yd.j.styles[0];
+  ok(ys.processes.length > 0 && ys.processes[0].name, "每个款下面带工序明细");
+  ok(ys.qty === ys.processes.reduce((n, p) => n + p.qty, 0), "款的件数 = 各工序件数之和");
+  ok(near(ys.amount, ys.processes.reduce((n, p) => n + p.amount, 0)), "款的金额 = 各工序金额之和");
+  ok(yd.j.total.qty === yd.j.styles.reduce((n, x) => n + x.qty, 0), "总件数 = 各款之和");
+  ok((await call("GET", "/production/yield?from=2020-01-01&to=2020-01-02", aT)).j.styles.length === 0,
+    "区间外没有数据");
+  ok((await call("GET", "/production/yield", aT)).status === 400, "不给区间报错");
+  ok((await call("GET", "/production/yield?from=2026-09-01&to=2026-09-30", wT)).status === 403, "计件工看不了产量统计");
 
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

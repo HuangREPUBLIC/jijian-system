@@ -3,8 +3,13 @@
 <head>
   <meta charset="utf-8">
   <title>计件跟踪</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#6A3FC1">
+  <!-- 不锁缩放：输入框字号已经是 16px，iOS 不会自动放大，没必要拿 user-scalable=no 换（老花眼的人要捏合放大）。
+       interactive-widget 让安卓软键盘弹出时压缩布局视口，底部按钮不会被键盘盖住 -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <!-- 状态栏颜色跟页面最顶上那条（标题栏）走，不是品牌紫 -->
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FFFFFF">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#1C1C1E">
+  <meta name="color-scheme" content="light dark">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/app-icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -70,11 +75,14 @@
   <script src="/js/cut_orders.js"></script>
   <script src="/js/cut_print.js"></script>
   <script src="/js/cut_progress.js"></script>
-  <script src="/js/attendance.js"></script>
-  <script src="/js/efficiency.js"></script>
-  <script src="/js/scanlog.js"></script>
+  <script src="/js/tick_design.js"></script>
   <script src="/js/admin.js"></script>
+  <script src="/js/org.js"></script>
+  <script src="/js/settings.js"></script>
+  <script src="/js/oplog.js"></script>
   <script src="/js/payroll.js"></script>
+  <script src="/js/payreport.js"></script>
+  <script src="/js/stats.js"></script>
   <script src="/js/mine.js"></script>
   <script src="/js/pull_refresh.js"></script>
   <script src="/js/pwa.js"></script>

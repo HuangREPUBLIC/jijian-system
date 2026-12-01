@@ -22,7 +22,7 @@ router.post("/push/unsubscribe", A.authRequired, async (req, res) => {
   res.json({ ok: true });
 });
 
-/* ---------------- 应用内通知（跟跟单系统一致：最近 50 条、单条删除、清空已读） ---------------- */
+/* ---------------- 应用内通知（最近 50 条、单条删除、清空已读） ---------------- */
 const NOTIF_LIMIT = 50;
 router.get("/notifications", A.authRequired, async (req, res) => {
   const rows = await db.prepare(`SELECT * FROM jj_notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT ${NOTIF_LIMIT}`)
