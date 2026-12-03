@@ -1571,26 +1571,110 @@ img.sc-thumb:active{transform:scale(.96)}
    电脑端照旧是表格，这一段完全不生效。 */
 @media(max-width:1023.98px){
   .tbl-wrap{overflow-x:visible}
-  /* 桌面端给表格设的最小宽度和列宽在卡片形态下要全部解除，否则值被挤成一列竖字 */
+  /* 桌面端给表格设的最小宽度和列宽在卡片形态下要全部解除，否则值被挤成一列竖字。
+     .cut-tbl/.style-tbl 那几条按列号写的 white-space/max-width 权重比 .tbl td 高（:nth-child 算一级），
+     得用更高的权重再压一遍，否则卡片里的款名、客户还是会折成两三行 */
   table.tbl,.pay-tbl,.cut-tbl,.style-tbl{min-width:0}
   .tbl td,.tbl th{max-width:none;width:auto}
-  .tbl,.tbl tbody,.tbl tr,.tbl td{display:block;width:auto}
+  table.tbl td[data-l]{max-width:none;white-space:nowrap;text-align:left}
+  table.tbl td.td-r{text-align:right}
+  .tbl,.tbl tbody{display:block;width:auto}
   .tbl thead,.tbl tfoot{display:none}
-  .tbl tr{padding:11px 14px;border-bottom:.5px solid var(--line)}
+  /* 一张卡 = 左边款图 + 右边「标题 + 两列键值」+ 底下一排操作，照参考小程序的密度。
+     键值两列并排，一张卡才三四行高；原来一行一个键值，一张卡能顶大半屏 */
+  /* 左列宽一点：款名、客户这类长值在左边，右边多半是数字和「是/否」 */
+  .tbl tr{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:6px 14px;
+    align-items:baseline;padding:14px;border-bottom:.5px solid var(--line);width:auto}
+  .tbl tr.has-thumb{grid-template-columns:auto minmax(0,1.3fr) minmax(0,1fr)}
   .tbl tbody tr:last-child{border-bottom:0}
-  .tbl td{display:flex;align-items:baseline;gap:12px;padding:4px 0;border:0;min-width:0;
-    white-space:normal;overflow-wrap:anywhere;text-align:right}
-  /* 左边列名定宽，右边值吃掉剩下的，长客户名才不会被挤成一列竖字 */
-  .tbl td::before{content:attr(data-l);flex:0 0 76px;text-align:left;color:var(--ink-2);font-size:var(--fs-sub)}
+  /* 一格一行、超长省略号：客户名、备注这种长值不许把卡片撑成三四行
+     shortcut: 手机卡片上截断的全文要去电脑端表格或详情页看，窄屏不给展开 */
+  .tbl td{display:block;padding:0;border:0;min-width:0;width:auto;text-align:left;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--fs-sm);line-height:1.5}
+  .tbl td::before{content:attr(data-l) "：";color:var(--ink-2)}
   .tbl td.td-off{display:none}                       /* 空值、序号、第 6 项之后：手机上不显示 */
-  .tbl td.td-title{font-size:var(--fs-lg);font-weight:600;padding-bottom:6px;text-align:left;letter-spacing:var(--track-title)}
+  /* 标题永远钉在卡片第一行：它在表里是第几列不一定（裁床单的款号排在类型/床次后面），
+     不写死行号的话标题会夹在键值中间 */
+  .tbl td.td-title{grid-column:1 / -1;grid-row:1;font-size:var(--fs-md);font-weight:650;
+    letter-spacing:var(--track-title);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:block}
   .tbl td.td-title::before{display:none}
-  .tbl td.pay-ops,.tbl td.co-thumb,.tbl td.pc-prog{flex-wrap:wrap;justify-content:flex-start;gap:6px}
+  /* 款图占住左边一列，高度够盖住「标题 + 两行键值 + 第五项」，操作那排被挤到它下面一行 */
+  .tbl tr.has-thumb > td.co-thumb{grid-column:1;grid-row:1 / span 4;align-self:start}
+  .tbl tr.has-thumb > td.td-title{grid-column:2 / -1}
+  .tbl td.pay-ops{grid-column:1 / -1;display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px;padding-top:7px;overflow:visible}
+  .tbl td.co-thumb{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px}
+  /* 进度条那格占满一行，不然条子和百分比会被挤到第二行去 */
+  .tbl td.pc-prog{grid-column:1 / -1;display:flex;align-items:center;gap:6px;overflow:visible}
+  .tbl tr.has-thumb > td.pc-prog{grid-column:2 / -1}
+  .tbl td.pc-prog .pbar{flex:1;width:auto;margin-right:0}
   .tbl td.pay-ops::before,.tbl td.co-thumb::before{display:none}
-  .tbl td.pay-ops{padding-top:9px}
+  .tbl td.co-thumb .sc-thumb,.tbl td.co-thumb .sc-noimg{width:64px;height:64px;border-radius:var(--radius-sm)}
   .tbl td input[type=checkbox]{margin-left:auto}
   .mx-tbl{display:table}        /* 颜色×尺码矩阵本来就是二维表，拆开就没意义了 */
   .mx-tbl tbody,.mx-tbl tr,.mx-tbl td,.mx-tbl th{display:revert}
   .mx-tbl thead{display:table-header-group}
   .tbl-wrap.matrix{overflow-x:auto}
+}
+
+
+/* ======================================================================
+   手机端密度：照参考小程序收紧一档。页面留白、卡片内边距、控件高度全部降下来，
+   一屏能多看两三条。≥1024px 的桌面端有自己那套令牌，这里一个像素都碰不到。
+   触摸目标仍然保住 40px 下限，不为了好看把按钮做得点不准。
+   ====================================================================== */
+@media(max-width:1023.98px){
+  .page{padding:10px 12px calc(70px + var(--safe-b))}
+  .group{margin-bottom:14px}
+  .group-title{padding:0 12px 5px;min-height:22px}
+  .card-pad{padding:13px}
+  .btn{padding:9px 16px;min-height:40px}
+  .btn-row{padding:11px 12px;gap:8px}
+  .field{padding:7px 12px}
+  .in{min-height:40px;padding:8px 11px}
+  .row-item{padding:10px 12px;min-height:42px;gap:10px}
+  .searchbar{margin-bottom:10px}
+  .searchbar input{min-height:40px;padding:9px 38px 9px 36px}
+  .seg{margin-bottom:10px}
+  .seg button{min-height:36px}
+  .subnav{margin-bottom:10px}
+  .subnav-i{padding:7px 13px}
+  .sum-item{padding:10px 8px}
+  .sum-num{font-size:var(--fs-lg)}
+  .filter-toggle{padding:11px 12px}
+  /* 两个下拉并排（三个以上会被 foldFilters 收进「筛选」按钮里，到不了这儿） */
+  .filters{display:flex;flex-wrap:wrap;gap:.5px;background:var(--line)}
+  .filters>.field{flex:1 1 150px;min-width:0;background:var(--card);border-bottom:0}
+  .filters>.field.wide{flex:1 1 100%}
+
+  /* 工作台：色带和格子都矮一档 */
+  .wb-hero{margin:-10px -12px 14px;padding:0 12px 12px}
+  .wb-co{padding:14px 4px 0}
+  .wb-hi{font-size:var(--fs-lg);padding:4px 4px 20px}
+  .wb-card{padding:13px 13px}
+  .wb-line{font-size:var(--fs-md)}
+  .wb-n{font-size:var(--fs-xl)}
+  .tools-grid{gap:8px}
+  .tool{min-height:82px;padding:12px 6px;gap:8px;font-size:var(--fs-sm)}
+  .tool-ic{width:36px;height:36px;border-radius:11px}
+  .tool .tool-ic svg{width:20px;height:20px}
+
+  /* 生产管理顶上的总览条：日期、分段、数字挤回三行以内 */
+  .ov-card{padding:12px 13px 13px;margin-bottom:14px}
+  .ov-tabs{margin-bottom:9px}
+  .ov-tabs button{padding:5px 13px;min-height:32px}
+  .ov-range{margin-bottom:9px;gap:5px}
+  .ov-range .date-btn{min-height:32px;padding:5px 9px}
+  .ov-value{font-size:var(--fs-2xl)}
+
+  /* 扫菲：圆按钮不动（参考系统也是这个大小），只收周围的留白 */
+  .sc-manual{padding:12px 14px;margin-top:0}
+  .sc-today{padding:13px 13px}
+  .sc-t-v{font-size:var(--fs-lg)}
+  .pk-row{padding:10px 13px}
+
+  /* 员工列表 */
+  .emp-item{padding:10px 12px}
+  .style-card .sc-head{padding:11px 11px 8px}
+  .sc-acts{padding:0 11px 11px}
+  .sc-thumb{width:56px;height:56px}
 }

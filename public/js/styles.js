@@ -42,16 +42,13 @@ function vStyles() {
   // 按相关度排序：款号完全相同的排第一，其次款号开头、款号包含、款名/客户包含
   const shown = list === null ? null : rankFilter(list, kw, s => [s.code, s.name, s.customer]);
   // 搜索框边打边筛（本地过滤，不打接口），「搜索 / 重置」给习惯点按钮的人用
-  const head = `<section class="group"><div class="card"><div class="filters">
-      <label class="field wide"><span>款号 / 名称</span>
-        <div class="list-bar-search">${searchbarHtml("st-kw", kw,
-    "搜款号 / 款名 / 客户，空格隔开可组合", "A.setStyleKw")}</div></label>
-      <label class="field"><span>&nbsp;</span><div class="filter-acts">
-        <button class="btn mini" onclick="A.applyStyleKw()">搜索</button>
-        <button class="btn ghost mini" onclick="A.setStyleKw('')">重置</button></div></label>
-    </div></div></section>
-    ${can("style.create") ? `<section class="group"><div class="btn-row" style="padding-left:0;padding-right:0">
-      <button class="btn" onclick="A.newStyle()">＋ 新增款式</button></div></section>` : ""}`;
+  // 搜索条照参考系统：一行搞定——搜索框 + 「搜索」，清空用框里自带的 ×，不再单占一个「重置」按钮
+  const head = `<section class="group"><div class="list-bar">
+      <div class="list-bar-search">${searchbarHtml("st-kw", kw,
+    "搜款号 / 款名 / 客户，空格隔开可组合", "A.setStyleKw")}</div>
+      <button class="btn mini" onclick="A.applyStyleKw()">搜索</button>
+      ${can("style.create") ? `<button class="btn mini" onclick="A.newStyle()">＋ 新增款式</button>` : ""}
+    </div></section>`;
   if (shown === null) return head + skeletonHtml(5);
   if (!shown.length) return head + `<section class="group"><div class="card">${normText(kw)
     ? emptyHtml(`没有找到「${kw.trim()}」相关的款式，换个关键词试试`, "search")
@@ -81,7 +78,7 @@ function vStyles() {
 
   const COLS = ["序号", "款图", "款号", "款名", "客户", "工序", "工价", "是否裁床", "款式备注", "创建时间", "操作"];
   return head + `<section class="group">
-    <div class="card"><div class="tbl-wrap"><table class="tbl cut-tbl style-tbl">
+    <div class="card"><div class="tbl-wrap"><table class="tbl cut-tbl style-tbl" data-card-cols="款名,工序,工价,是否裁床">
       <thead><tr>${COLS.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
       <tbody>${pg.rows.map(row).join("")}</tbody>
     </table></div></div>

@@ -98,7 +98,7 @@ function homeToolsHtml() {
     tiles.push(it[3] ? tool(it[3][0][0], it[1], it[2]) : tool(it[0], it[1], it[2]));
   }
   // 协助扫菲：管理员/主管替计件工扫码打点，跟底部「扫菲」tab（给自己打点）是两件事
-  if (can("scan.proxy")) tiles.push(tool("scan", "协助扫菲", "scanlog", "A.proxyScan()"));
+  if (can("scan.proxy")) tiles.push(tool("scanproxy", "协助扫菲", "scanlog", "A.proxyScan()"));
   return `<section class="group home-tools">
       <div class="group-title">常用工具</div>
       <div class="tools-grid">${tiles.join("")}</div>

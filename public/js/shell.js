@@ -7,7 +7,7 @@ function pageMeta() {
   const back = (label, v) => `<button class="nav-btn nav-back" onclick="A.navBack('${v}')" aria-label="返回${esc(label)}">
     <svg viewBox="0 0 12 20" aria-hidden="true"><path d="M10 2L2 10l8 8" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>${esc(label)}</button>`;
   const T = {
-    home: "工作台", scan: "扫菲", mine: "我的", admin: "员工列表",
+    home: "工作台", scan: "扫菲", scanproxy: "协助扫菲", mine: "我的", admin: "员工列表",
     roles: "岗位列表", roleauth: "设置权限", depts: "部门列表",
     colors: "颜色管理", sizes: "尺码管理", flags: "配置信息", oplog: "记录列表", tickdesign: "菲票设计器",
     paybed: "按裁床单查看", paydetail: "计件薪资明细", payflow: "打点明细", cutstat: "裁床单统计", yield: "产量统计",
@@ -192,7 +192,7 @@ function render() {
   if (!me()) { app.innerHTML = vLogin(); return; }
   const meta = pageMeta();
   const views = {
-    home: vHome, scan: vScan, processes: vProcesses, styles: vStyles, styleprocs: vStyleProcs,
+    home: vHome, scan: vScan, scanproxy: vScanProxy, processes: vProcesses, styles: vStyles, styleprocs: vStyleProcs,
     prodcut: vProdCut, prodstyle: vProdStyle,
     payroll: vPayroll, settlements: vSettlements, admin: vAdmin, mine: vMine,
     roles: vRoles, roleauth: vRoleAuth, depts: vDepts,
@@ -244,12 +244,17 @@ function labelTableCells() {
   document.querySelectorAll("main .tbl").forEach((t) => {
     const heads = [...t.querySelectorAll("thead th")].map((th) => th.textContent.trim());
     if (!heads.length) return;
+    // 表可以自己点名手机卡片上要显示哪几列（data-card-cols="款名,工序,…"）。
+    // 不点名就按老规矩取前 5 个有值的列
+    const want = (t.getAttribute("data-card-cols") || "").split(",").map(x => x.trim()).filter(Boolean);
     // 卡片标题优先挑这几列（车间里认的就是款号/姓名），挑不到再退回第一个有内容的格子
     const pref = ["款号", "款式编号", "款名", "款式名称", "姓名", "员工", "模板名称", "名称", "结算日期"];
     let titleIdx = -1;
     for (const k of pref) { const i = heads.indexOf(k); if (i >= 0) { titleIdx = i; break; } }
     t.querySelectorAll("tbody tr").forEach((tr) => {
       const cells = [...tr.children];
+      // 有款图的表：卡片排版要给缩略图留出左边那一列（CSS 靠这个类区分，不用 :has()）
+      if (tr.querySelector(".co-thumb")) tr.classList.add("has-thumb");
       let ti = titleIdx;
       if (ti < 0 || !(cells[ti] || {}).textContent || cells[ti].textContent.trim() === "—") {
         ti = cells.findIndex((td, i) => heads[i] && heads[i] !== "序号" && heads[i] !== "类型"
@@ -264,8 +269,11 @@ function labelTableCells() {
         if (i === ti) { td.classList.add("td-title"); return; }
         const txt = td.textContent.trim();
         if (!txt || txt === "—" || l === "序号") { td.classList.add("td-off"); return; }
+        if (want.length && want.indexOf(l) < 0) { td.classList.add("td-off"); return; }
         // 手机上一张卡最多 5 项，再多就没人看了
-        if (++shown > 5) td.classList.add("td-off");
+        if (++shown > 5) { td.classList.add("td-off"); return; }
+        // 键值两列排，落在右边那列的靠右对齐，取值才会在卡片右边界上排成一条线
+        if (shown % 2 === 0) td.classList.add("td-r");
       });
     });
   });

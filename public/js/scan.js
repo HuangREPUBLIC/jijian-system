@@ -7,16 +7,21 @@ LOADERS.scan = async () => {
   state.processes = p.processes || []; state.styles = s.styles || [];
   const sc = state.scan;
   // 协助扫菲：名单只拉一次；没有「员工管理」查看权限的主管拉不到，页面上会说清楚
-  if (sc.proxy !== null && sc.staff === null) {
+  if (isProxyScan() && sc.staff === null) {
     sc.staff = ((await api("GET", "/users").catch(() => null)) || { users: null }).users;
   }
-  const who = sc.proxy ? "&userId=" + encodeURIComponent(sc.proxy) : "";
+  // 「扫菲」永远是给自己打点：代人的 userId 只在协助扫菲这个页面上带
+  const proxyId = isProxyScan() ? sc.proxy : "";
+  const who = proxyId ? "&userId=" + encodeURIComponent(proxyId) : "";
   const [rec, eff] = await Promise.all([
     api("GET", "/scan?date=" + sc.date + who).catch(() => ({ records: [] })),
-    sc.proxy ? Promise.resolve(null) : api("GET", "/efficiency/daily?date=" + sc.date).catch(() => null)
+    proxyId ? Promise.resolve(null) : api("GET", "/efficiency/daily?date=" + sc.date).catch(() => null)
   ]);
   sc.records = rec.records || []; sc.eff = eff;
 };
+// 协助扫菲跟「扫菲」是两个页面（两个入口、两个标题），靠路由区分，不再靠 state 里的标记
+LOADERS.scanproxy = LOADERS.scan;
+const isProxyScan = () => route.v === "scanproxy";
 
 /* ---- 页面渲染 ---- */
 /* ---------- 扫菲 ----------
@@ -31,7 +36,6 @@ const CAN_SCAN = typeof navigator !== "undefined" &&
 // 协助扫菲顶上那行：左边「选择员工」，右边当前选的人
 function proxyPickHtml() {
   const sc = state.scan;
-  if (sc.proxy === null) return "";
   const staff = sc.staff;
   if (staff === null) return `<section class="group"><div class="card card-pad">${skeletonHtml(1, false)}</div></section>`;
   if (!staff) return `<section class="group"><div class="card card-pad">
@@ -39,8 +43,26 @@ function proxyPickHtml() {
   return `<section class="group"><div class="card pk-row">
     <span class="pk-l">选择员工</span>
     ${selectHtml("sc-proxy", [["", "请选择"]].concat(staff.map((u) => [u.id, u.name])), sc.proxy, "A.setProxyUser(this.value)")}
-    <button class="act-btn ghost" onclick="A.exitProxy()">退出</button>
   </div></section>`;
+}
+
+/* ---------- 协助扫菲 ----------
+ * 管理员/主管替计件工打点：顶上先挑人，下面是同一套扫码 + 手动录菲。
+ * 没有「今日汇总」——那是给自己看的数，记在别人名下的点不该混进来。 */
+function vScanProxy() {
+  const sc = state.scan;
+  if (!sc.proxy) return proxyPickHtml();
+  return proxyPickHtml() + `<section class="group">
+    <div class="card sc-scan">${scanBallHtml()}</div>
+    <div class="card sc-manual">
+      <span class="sc-manual-t">手动录菲</span>
+      <input class="in" id="sc-ticket" value="${esc(sc.ticketInput)}" placeholder="请手动输入菲票编号"
+        inputmode="numeric" enterkeyhint="search" autocomplete="off"
+        onchange="A.setTicketInput(this.value)" onkeydown="if(event.key==='Enter')A.lookupTicket()">
+      <button class="btn mini" onclick="A.lookupTicket()">录入</button>
+    </div>
+    ${scanResultHtml()}
+  </section>`;
 }
 
 function scanBallHtml() {
@@ -67,14 +89,12 @@ function scanBallHtml() {
 }
 
 function vScan() {
-  const sc = state.scan, b = sc.bundle;
-  // 协助扫菲还没挑人：只给挑人那一行，免得点记到自己头上
-  if (sc.proxy !== null && !sc.proxy) return proxyPickHtml();
+  const sc = state.scan;
   const recs = sc.records || [];
   const qty = recs.reduce((n, r) => n + (Number(r.qty) || 0), 0);
   const amount = recs.reduce((n, r) => n + (Number(r.qty) || 0) * (Number(r.unit_price) || 0), 0);
 
-  return proxyPickHtml() + `<section class="group">
+  return `<section class="group">
     <div class="card sc-scan">${scanBallHtml()}</div>
     <div class="card sc-manual">
       <span class="sc-manual-t">手动录菲</span>
@@ -84,7 +104,34 @@ function vScan() {
       <button class="btn mini" onclick="A.lookupTicket()">录入</button>
     </div>
 
-    ${b ? `<div class="card style-card scan-result" id="scan-result">
+    ${scanResultHtml()}
+  </section>
+
+  <section class="group">
+    <button type="button" class="card sc-today" onclick="A.toggleScanLog()" aria-expanded="${!!sc.logOpen}">
+      <div class="sc-t"><div class="sc-t-l">今日完成总数量</div><div class="sc-t-v num">${num(qty)}</div></div>
+      <div class="sc-t"><div class="sc-t-l">今日金额</div><div class="sc-t-v num">${money(amount)}</div></div>
+      <span class="chev${sc.logOpen ? " up" : ""}">›</span>
+    </button>
+    ${sc.logOpen ? `<div class="card" style="margin-top:10px">${recs.length ? recs.map(r => {
+    const p = (state.processes || []).find(x => x.id === r.process_id);
+    const name = r.process_name || (p ? p.name : "工序");
+    const sub = r.bundle_no
+      ? `扎号 ${r.bundle_no}${r.color ? " · " + esc(r.color) : ""}${r.size ? " · " + esc(r.size) : ""}`
+      : "自由打点";
+    return `<div class="row-item">
+          <div class="row-main"><div class="row-label">${esc(name)}</div>
+            <div class="row-sub">${sub} · ${HHMM(r.created_at)}</div></div>
+          <div class="slog-qty num">${num(r.qty)}<span class="slog-unit">件</span></div>
+          ${can("scan.delete") ? `<div class="row-acts"><button class="act-btn danger ghost" onclick="A.delScan('${r.id}')">删除</button></div>` : ""}</div>`;
+  }).join("") : emptyHtml("今天还没有打点记录", "scan")}</div>` : ""}
+  </section>`;
+}
+
+// 扫出来/输进去的那一扎：款号、扎号、各道工序的打点入口。扫菲与协助扫菲共用
+function scanResultHtml() {
+  const sc = state.scan, b = sc.bundle;
+  return `${b ? `<div class="card style-card scan-result" id="scan-result">
       <div class="sc-head">
         ${styleThumbHtml(sc.bundleOrder.style_id, sc.bundleOrder.style_image)}
         <div class="sc-info">
@@ -110,53 +157,20 @@ function vScan() {
           </div></div>`).join("")}
         ${can("scan.do") ? `<div class="scan-tip">件数不填 = 这一扎剩下的全部做完</div>` : ""}
       </div>
-    </div>` : ""}
-  </section>
-
-  <section class="group">
-    <button type="button" class="card sc-today" onclick="A.toggleScanLog()" aria-expanded="${!!sc.logOpen}">
-      <div class="sc-t"><div class="sc-t-l">今日完成总数量</div><div class="sc-t-v num">${num(qty)}</div></div>
-      <div class="sc-t"><div class="sc-t-l">今日金额</div><div class="sc-t-v num">${money(amount)}</div></div>
-      <span class="chev${sc.logOpen ? " up" : ""}">›</span>
-    </button>
-    ${sc.logOpen ? `<div class="card" style="margin-top:10px">${recs.length ? recs.map(r => {
-    const p = (state.processes || []).find(x => x.id === r.process_id);
-    const name = r.process_name || (p ? p.name : "工序");
-    const sub = r.bundle_no
-      ? `扎号 ${r.bundle_no}${r.color ? " · " + esc(r.color) : ""}${r.size ? " · " + esc(r.size) : ""}`
-      : "自由打点";
-    return `<div class="row-item">
-          <div class="row-main"><div class="row-label">${esc(name)}</div>
-            <div class="row-sub">${sub} · ${HHMM(r.created_at)}</div></div>
-          <div class="slog-qty num">${num(r.qty)}<span class="slog-unit">件</span></div>
-          ${can("scan.delete") ? `<div class="row-acts"><button class="act-btn danger ghost" onclick="A.delScan('${r.id}')">删除</button></div>` : ""}</div>`;
-  }).join("") : emptyHtml("今天还没有打点记录", "scan")}</div>` : ""}
-  </section>`;
+    </div>` : ""}`;
 }
 
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
 Object.assign(A, {
   setScanDate(v) { if (!v) return; state.scan.date = v; state.scan.records = null; go("scan"); },
-  // 协助扫菲：从工作台的格子进来，先挑人再扫；退出就回到给自己打点
+  // 协助扫菲：工作台的格子进来，先挑人再扫，打的点记在那个人名下
   proxyScan() {
     Object.assign(state.scan, { proxy: "", records: null, bundle: null, bundleOrder: null, bundleProcs: null });
-    go("scan");
+    go("scanproxy");
   },
   setProxyUser(v) {
     Object.assign(state.scan, { proxy: v, records: null, bundle: null, bundleOrder: null, bundleProcs: null });
-    go("scan");
-  },
-  exitProxy() {
-    Object.assign(state.scan, { proxy: null, records: null, bundle: null, bundleOrder: null, bundleProcs: null });
-    go("scan");
-  },
-  setProxyUser(v) {
-    Object.assign(state.scan, { proxy: v, records: null, bundle: null, bundleOrder: null, bundleProcs: null });
-    go("scan");
-  },
-  exitProxy() {
-    Object.assign(state.scan, { proxy: null, records: null, bundle: null, bundleOrder: null, bundleProcs: null });
-    go("scan");
+    go("scanproxy");
   },
   toggleScanLog() { state.scan.logOpen = !state.scan.logOpen; render(); },
   // 删打点记录会直接影响工资，先确认，而且把删的是哪一笔说清楚
@@ -202,12 +216,12 @@ Object.assign(A, {
           ticketNo: state.scan.bundle.ticket_no, orderProcessId,
           qty: raw === "" ? undefined : Number(raw),   // 不填就是完成整扎剩余
           date: state.scan.date,
-          userId: state.scan.proxy || undefined
+          userId: (isProxyScan() && state.scan.proxy) || undefined
         });
         buzz(30);
         toast(r && r.remaining === 0 ? `已打点 ${num(r.record.qty)} 件，这道工序整扎做完了` : `已打点 ${num(r.record.qty)} 件`);
         await A.lookupTicket();          // 重新拉一次，剩余件数立刻刷新
-        await loadView("scan"); render();
+        await loadView(route.v); render();
       } catch (e) { buzz([40, 60, 40]); toast((e && e.error) || "打点失败"); }
     });
   },

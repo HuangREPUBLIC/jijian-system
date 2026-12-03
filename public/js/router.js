@@ -2,14 +2,16 @@
 // 路由与返回键：每页记一条历史，浮层（弹窗/大图/表单）多垫一条，返回键先关浮层；go() 切页。
 
 /* ---- 页面渲染 ---- */
-const SUB_VIEWS = { processes: "home", styles: "home", styleprocs: "styles",
-  payroll: "home", settlements: "payroll", paybed: "payroll", paydetail: "payroll", payflow: "paydetail", notifs: "mine",
-  cutstat: "cutorders", yield: "prodcut", prodcut: "home", prodstyle: "prodcut",
+// 菜单页（工作台格子能直接点到的那些，含同模块的二级页）一律返回首页；
+// 只有下钻页（查看裁床单、设置权限这类）才返回它上面那一页
+const SUB_VIEWS = { processes: "home", styles: "home", styleprocs: "styles", scanproxy: "home",
+  payroll: "home", settlements: "home", paybed: "home", paydetail: "home", payflow: "paydetail", notifs: "mine",
+  cutstat: "home", yield: "home", prodcut: "home", prodstyle: "home",
   admin: "home", roles: "home", depts: "home", roleauth: "roles",
   colors: "home", sizes: "home", flags: "home", oplog: "home", tickdesign: "home",
   cutorders: "home", cutform: "styles", cutview: "cutorders", cutprint: "cutorders",
   cutprogress: "prodcut", bundleprogress: "cutprogress", procprogress: "cutprogress" };
-const VIEW_SET = { home: 1, scan: 1, mine: 1, admin: 1, processes: 1, styles: 1, styleprocs: 1,
+const VIEW_SET = { home: 1, scan: 1, scanproxy: 1, mine: 1, admin: 1, processes: 1, styles: 1, styleprocs: 1,
   prodcut: 1, prodstyle: 1, tickdesign: 1, payroll: 1, settlements: 1, paybed: 1, paydetail: 1, payflow: 1, notifs: 1, cutstat: 1, yield: 1, roles: 1, depts: 1, roleauth: 1, colors: 1, sizes: 1, flags: 1, oplog: 1, cutorders: 1, cutform: 1, cutview: 1, cutprint: 1,
   cutprogress: 1, bundleprogress: 1, procprogress: 1 };
 // 这几个页面离了 id 没东西可看，URL 里缺 id 时退回上级
@@ -105,7 +107,7 @@ function go(v, id, opt) {
   if (v === "cutform" && me() && !can("cut.create")) { v = "styles"; id = null; }
   id = id || null;
   const same = route.v === v && route.id === id, y = window.scrollY;
-  if (state.scan.camOn && v !== "scan") A.stopCamera();
+  if (state.scan.camOn && v !== "scan" && v !== "scanproxy") A.stopCamera();
   if (v !== "processes") { state.tplEditing = null; }
   if (v !== "styles") { styleForm = null; clearPhotoDraft(); }
   if (!same) Object.keys(state.optUI).forEach(k => { state.optUI[k] = { open: false, kw: "" }; });
