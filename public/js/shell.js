@@ -263,19 +263,25 @@ function labelTableCells() {
           && !td.classList.contains("co-thumb") && !td.classList.contains("pay-ops")
           && td.textContent.trim() && td.textContent.trim() !== "—");
       }
-      let shown = 0;
+      let shown = 0, col = 0;
       cells.forEach((td, i) => {
         const l = heads[i] || "";
         td.setAttribute("data-l", l);
         if (td.classList.contains("pay-ops") || td.classList.contains("co-thumb")) return;
         if (i === ti) { td.classList.add("td-title"); return; }
         const txt = td.textContent.trim();
-        if (!txt || txt === "—" || l === "序号") { td.classList.add("td-off"); return; }
+        // 没有文字不等于没内容：开关、勾选框这类纯控件的格子藏起来就点不到了（配置信息那一页的开关）
+        const ctl = td.querySelector("button,input,select,a");
+        if ((!txt && !ctl) || txt === "—" || l === "序号") { td.classList.add("td-off"); return; }
         if (SKIP[l] || (want.length && want.indexOf(l) < 0)) { td.classList.add("td-off"); return; }
         // 手机上一张卡最多 5 项，再多就没人看了
         if (++shown > 5) { td.classList.add("td-off"); return; }
-        // 键值两列排，落在右边那列的靠右对齐，取值才会在卡片右边界上排成一条线
-        if (shown % 2 === 0) td.classList.add("td-r");
+        // 整段话和"几月几日几点"这类长值半行放不下，让它们独占一整行
+        if (td.classList.contains("op-what") || td.classList.contains("flag-desc") || /时间$/.test(l)) {
+          td.classList.add("td-wide"); return;
+        }
+        // 其余的两列排，落在右边那列的靠右对齐，取值才会在卡片右边界上排成一条线
+        if (++col % 2 === 0) td.classList.add("td-r");
       });
     });
   });

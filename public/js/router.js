@@ -137,6 +137,9 @@ Object.assign(A, {
   // 左上角"‹ 返回"：历史里有上一页就真的后退（跟手机返回键同一条路，滚动位置也能恢复），
   // 是直接打开的深链接（没有上一页）就去逻辑上的上级页
   navBack(parent) {
+    // 菜单页的「‹ 工作台」就是回工作台，不能走 history.back()——
+    // 从「薪资列表」点进「按裁床单查看」再按它，back 会退回薪资列表，不是工作台
+    if (parent === "home") return go("home");
     const st = history.state || {};
     if ((st.depth || 0) > 0 && !H.pending) history.back();
     else go(parent, null, { replace: true });

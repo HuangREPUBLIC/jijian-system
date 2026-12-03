@@ -61,7 +61,6 @@ function vStyles() {
       ${s.image_count > 1 ? `<span class="sc-imgn num">${s.image_count}</span>` : ""}</span></td>
     <td>${hl(s.code || "—", kw)}</td>
     <td>${hl(s.name || "—", kw)}</td>
-    <td>${esc(s.customer || "—")}</td>
     <td class="num">${num(s.process_count || 0)}</td>
     <td class="num">${Number(s.total_price || 0).toFixed(4)}</td>
     <td>${s.has_cutting === 0 ? "否" : "是"}</td>
@@ -76,7 +75,8 @@ function vStyles() {
       ${can("style.delete") ? `<button class="act-btn danger" onclick="A.delStyle('${s.id}')">删除</button>` : ""}
     </td></tr>`;
 
-  const COLS = ["序号", "款图", "款号", "款名", "客户", "工序", "工价", "是否裁床", "款式备注", "创建时间", "操作"];
+  // 客户名动辄十几个字，占一列会被挤成一列竖字，列表不显示（搜索框里还是能按客户搜）
+  const COLS = ["序号", "款图", "款号", "款名", "工序", "工价", "是否裁床", "款式备注", "创建时间", "操作"];
   return head + `<section class="group">
     <div class="card"><div class="tbl-wrap"><table class="tbl cut-tbl style-tbl" data-card-cols="款名,工序,工价,是否裁床">
       <thead><tr>${COLS.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>

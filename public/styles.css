@@ -103,6 +103,10 @@ a{color:var(--violet-2);text-decoration:none}
 .group-title .right{margin-left:auto}
 .card{background:var(--card);border-radius:var(--radius-lg);box-shadow:var(--shadow),var(--card-ring);overflow:hidden}
 .card-pad{padding:16px}
+/* 一个分组里并排的卡片之间要有缝；分组里再起一个小标题时，跟上面那张卡也要隔开。
+   原来各页自己写 style="margin-top:10px" 补这个缝，漏写的地方两张卡就贴在一起了 */
+.group > .card + .card{margin-top:10px}
+.group > .card + .group-title{padding-top:16px}
 
 /* 首页顶部品牌抬头：公司名称 + 计件跟踪 */
 .home-brand{display:none}
@@ -1548,8 +1552,8 @@ img.sc-thumb:active{transform:scale(.96)}
 .style-tbl .co-thumb .sc-thumb-wrap{position:relative;display:block}
 .style-tbl .co-thumb .sc-imgn{position:absolute;right:2px;bottom:2px;background:rgba(0,0,0,.55);color:#fff;
   font-size:10px;line-height:1;padding:1px 3px;border-radius:3px}
-/* 款号/款名/客户/备注允许换行 */
-.style-tbl td:nth-child(3),.style-tbl td:nth-child(4),.style-tbl td:nth-child(5){white-space:normal;max-width:150px}
+/* 款号/款名允许换行 */
+.style-tbl td:nth-child(3),.style-tbl td:nth-child(4){white-space:normal;max-width:150px}
 
 /* ======================================================================
    手机端覆盖放在最后：媒体查询不增加权重，只有写在后面才盖得住上面的表格宽度
@@ -1578,6 +1582,9 @@ img.sc-thumb:active{transform:scale(.96)}
   .tbl td,.tbl th{max-width:none;width:auto}
   table.tbl td[data-l]{max-width:none;white-space:nowrap;text-align:left}
   table.tbl td.td-r{text-align:right}
+  /* 整段话、带时分的时间：半行放不下，占满整行、照常折行（td-wide 由 render 贴上） */
+  table.tbl td.td-wide{grid-column:1 / -1;white-space:normal;overflow:visible;text-overflow:clip;line-height:1.5}
+  .tbl tr.has-thumb > td.td-wide{grid-column:2 / -1}
   .tbl,.tbl tbody{display:block;width:auto}
   .tbl thead,.tbl tfoot{display:none}
   /* 一张卡 = 左边款图 + 右边「标题 + 两列键值」+ 底下一排操作，照参考小程序的密度。
@@ -1591,7 +1598,8 @@ img.sc-thumb:active{transform:scale(.96)}
      shortcut: 手机卡片上截断的全文要去电脑端表格或详情页看，窄屏不给展开 */
   .tbl td{display:block;padding:0;border:0;min-width:0;width:auto;text-align:left;
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--fs-sm);line-height:1.5}
-  .tbl td::before{content:attr(data-l) "：";color:var(--ink-2)}
+  /* 列名比取值小半档：灰字当标签看，也给取值多腾出点宽度 */
+  .tbl td::before{content:attr(data-l) "：";color:var(--ink-2);font-size:var(--fs-cap)}
   .tbl td.td-off{display:none}                       /* 空值、序号、第 6 项之后：手机上不显示 */
   /* 标题永远钉在卡片第一行：它在表里是第几列不一定（裁床单的款号排在类型/床次后面），
      不写死行号的话标题会夹在键值中间 */
@@ -1624,7 +1632,7 @@ img.sc-thumb:active{transform:scale(.96)}
    ====================================================================== */
 @media(max-width:1023.98px){
   .page{padding:10px 12px calc(70px + var(--safe-b))}
-  .group{margin-bottom:14px}
+  .group{margin-bottom:18px}
   .group-title{padding:0 12px 5px;min-height:22px}
   .card-pad{padding:13px}
   .btn{padding:9px 16px;min-height:40px}
@@ -1667,7 +1675,7 @@ img.sc-thumb:active{transform:scale(.96)}
   .ov-value{font-size:var(--fs-2xl)}
 
   /* 扫菲：圆按钮不动（参考系统也是这个大小），只收周围的留白 */
-  .sc-manual{padding:12px 14px;margin-top:0}
+  .sc-manual{padding:12px 14px;margin-top:10px}
   .sc-today{padding:13px 13px}
   .sc-t-v{font-size:var(--fs-lg)}
   .pk-row{padding:10px 13px}
