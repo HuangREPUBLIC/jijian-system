@@ -247,6 +247,8 @@ function labelTableCells() {
     // 表可以自己点名手机卡片上要显示哪几列（data-card-cols="款名,工序,…"）。
     // 不点名就按老规矩取前 5 个有值的列
     const want = (t.getAttribute("data-card-cols") || "").split(",").map(x => x.trim()).filter(Boolean);
+    // 客户名动辄十几个字，摆进两列卡片里只剩一串省略号，手机上一律不显示（电脑端表格照旧有）
+    const SKIP = { "客户": 1, "客户名称": 1 };
     // 卡片标题优先挑这几列（车间里认的就是款号/姓名），挑不到再退回第一个有内容的格子
     const pref = ["款号", "款式编号", "款名", "款式名称", "姓名", "员工", "模板名称", "名称", "结算日期"];
     let titleIdx = -1;
@@ -269,7 +271,7 @@ function labelTableCells() {
         if (i === ti) { td.classList.add("td-title"); return; }
         const txt = td.textContent.trim();
         if (!txt || txt === "—" || l === "序号") { td.classList.add("td-off"); return; }
-        if (want.length && want.indexOf(l) < 0) { td.classList.add("td-off"); return; }
+        if (SKIP[l] || (want.length && want.indexOf(l) < 0)) { td.classList.add("td-off"); return; }
         // 手机上一张卡最多 5 项，再多就没人看了
         if (++shown > 5) { td.classList.add("td-off"); return; }
         // 键值两列排，落在右边那列的靠右对齐，取值才会在卡片右边界上排成一条线
