@@ -161,6 +161,7 @@ function deskBellBtnHtml() {
     ${userMenuOpen ? `<div class="dh-back" onclick="A.toggleUserMenu()"></div>
       <div class="dh-menu" role="menu">
         <button role="menuitem" onclick="A.toggleUserMenu();go('mine')">个人中心</button>
+        ${isStandalone() ? "" : `<button role="menuitem" onclick="A.toggleUserMenu();A.install()">安装到电脑</button>`}
         <button role="menuitem" class="danger" onclick="A.toggleUserMenu();A.logout()">退出登录</button>
       </div>` : ""}`;
 }
