@@ -146,6 +146,14 @@ async function call(method, path, token, body) {
     "管理员全员薪资汇总包含李焕且金额正确");
   ok((await call("GET", "/payroll/summary?month=2026-06", wT)).status === 403, "普通员工看不了全员薪资汇总");
 
+  // 日产月结账单：一人一天一行，加起来要跟这个人的月合计一样
+  const byDay = await call("GET", "/payroll/by-day?month=2026-06", aT);
+  const huanDays = (byDay.j.rows || []).filter(x => x.userId === huanId);
+  ok(byDay.status === 200 && huanDays.length >= 1, "日产月结账单按人按天出行");
+  ok(huanDays.some(x => x.date === "2026-06-02" && x.pieceWage === 60), "6月2日这天的计件工资是 60 元");
+  ok(huanDays.reduce((n, x) => n + x.pieceWage, 0) === 60, "按天加起来 = 这个人的月计件工资");
+  ok((await call("GET", "/payroll/by-day?month=2026-06", wT)).status === 403, "普通员工看不了全员日产账单");
+
   // 全员扫菲记录
   const scanAll = await call("GET", "/scan-all?date=2026-06-02", aT);
   ok(scanAll.status === 200 && scanAll.j.records.some(x => x.user_name === "李焕" && x.process_name === "锁边"), "管理员能看到全员扫菲记录（含姓名和工序名）");

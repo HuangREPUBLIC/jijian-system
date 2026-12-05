@@ -267,6 +267,29 @@ router.get("/payroll/by-order", A.authRequired, A.managerRequired, async (req, r
   });
 });
 
+// 日产月结账单：一人一天一行（这个人这天做了多少件、多少钱）。
+// 「累计」是前端按人从区间第一天往下累加出来的显示列，不入库。
+router.get("/payroll/by-day", A.authRequired, A.managerRequired, async (req, res) => {
+  const range = readRange(req.query);
+  if (!range) return res.status(400).json({ error: "缺少月份或日期区间" });
+  const where = ["s.date >= ?", "s.date <= ?", "u.role <> 'admin'"], args = [range.from, range.to];
+  if (req.query.userId) { where.push("s.user_id = ?"); args.push(req.query.userId); }
+  const rows = await db.prepare(`
+    SELECT s.user_id, s.date, u.name AS user_name, u.phone AS user_phone, u.deleted,
+      COALESCE(SUM(s.qty),0) AS qty, COUNT(*) AS records, ${WAGE_COLS}
+    ${WAGE_FROM} JOIN users u ON u.id = s.user_id
+    WHERE ${where.join(" AND ")}
+    GROUP BY s.user_id, u.name, u.phone, u.deleted, s.date
+    ORDER BY u.name, s.date`).all(...args);
+  res.json({
+    from: range.from, to: range.to, month: rangeMonth(range.from, range.to),
+    rows: rows.map((r) => Object.assign(splitOf(r), {
+      userId: r.user_id, name: r.user_name, phone: r.user_phone, active: !r.deleted,
+      date: r.date, qty: Number(r.qty) || 0, records: Number(r.records) || 0
+    }))
+  });
+});
+
 // 计件明细：一条打点一行。按月 + 员工 / 裁床单 / 已结未结 / 关键词筛，分页
 const DETAIL_PAGE_SIZE = 50;
 // 导出时不分页，一次把筛出来的全给前端。封顶是防内存炸：正常一个月几千条，

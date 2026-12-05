@@ -54,7 +54,8 @@ let state = {
   // 两张薪资报表：按裁床单看 / 计件明细（月份跟 pay.month 共用）
   rep: { orders: null, detail: null, status: "", kw: "", page: 1, userId: "",
     bedKw: "", styleKw: "",                      // 按裁床单查看的两个筛选框
-    emp: null, empTotals: null, empKw: "" },     // 计件薪资明细：一个员工一行
+    emp: null, empTotals: null, empKw: "",       // 计件薪资明细：一个员工一行
+    day: null, dayKw: "" },                      // 日产月结账单：一人一天一行
   // 员工列表：搜索词 + 岗位/部门筛选 + 页码
   emp: { tab: "on", kw: "", role: "", dept: "", page: 1 },
   // 操作记录：range 是近 7 天/1 个月/3 个月的快捷选择，空串表示自定义区间
