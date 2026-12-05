@@ -272,12 +272,19 @@ router.get("/payroll/by-order", A.authRequired, A.managerRequired, async (req, r
 router.get("/payroll/by-day", A.authRequired, A.managerRequired, async (req, res) => {
   const range = readRange(req.query);
   if (!range) return res.status(400).json({ error: "缺少月份或日期区间" });
+  // 筛选条跟薪资列表共用（导出的账单必须跟屏幕上筛出来的那批人对得上）
+  const { userId, role, deptId, orderId, styleId } = req.query;
   const where = ["s.date >= ?", "s.date <= ?", "u.role <> 'admin'"], args = [range.from, range.to];
-  if (req.query.userId) { where.push("s.user_id = ?"); args.push(req.query.userId); }
+  if (userId) { where.push("s.user_id = ?"); args.push(userId); }
+  if (role) { where.push("u.role = ?"); args.push(role); }
+  if (deptId) { where.push("u.dept_id = ?"); args.push(deptId); }
+  if (orderId) { where.push("s.order_id = ?"); args.push(orderId); }
+  if (styleId) { where.push("o.style_id = ?"); args.push(styleId); }
   const rows = await db.prepare(`
     SELECT s.user_id, s.date, u.name AS user_name, u.phone AS user_phone, u.deleted,
       COALESCE(SUM(s.qty),0) AS qty, COUNT(*) AS records, ${WAGE_COLS}
-    ${WAGE_FROM} JOIN users u ON u.id = s.user_id
+    ${WAGE_FROM} JOIN users u ON u.id = s.user_id${
+      styleId ? " LEFT JOIN jj_cut_orders o ON o.id = s.order_id" : ""}
     WHERE ${where.join(" AND ")}
     GROUP BY s.user_id, u.name, u.phone, u.deleted, s.date
     ORDER BY u.name, s.date`).all(...args);

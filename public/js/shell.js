@@ -10,7 +10,7 @@ function pageMeta() {
     home: "工作台", scan: "扫菲", scanproxy: "协助扫菲", mine: "我的", admin: "员工列表",
     roles: "岗位列表", roleauth: "设置权限", depts: "部门列表",
     colors: "颜色管理", sizes: "尺码管理", flags: "配置信息", oplog: "记录列表", tickdesign: "菲票设计器",
-    paybed: "按裁床单查看", paydetail: "计件薪资明细", payday: "日产月结账单", payflow: "打点明细", cutstat: "裁床单统计", yield: "产量统计",
+    paybed: "按裁床单查看", paydetail: "计件薪资明细", payflow: "打点明细", cutstat: "裁床单统计", yield: "产量统计",
     processes: "工序模板", styles: "款式管理", styleprocs: can("style.process") ? "修改工序" : "查看工序",
     prodcut: "裁床查看", prodstyle: "款式查看",
     payroll: "薪资列表", settlements: "结算列表", notifs: "消息通知",
@@ -72,7 +72,7 @@ function navTree() {
     ]],
     ...(can("pay") ? [["m-pay", "薪资管理", "payroll", [
       ["payroll", "薪资列表"], ["settlements", "结算列表"],
-      ["paybed", "按裁床单查看"], ["paydetail", "计件薪资明细"], ["payday", "日产月结账单"]
+      ["paybed", "按裁床单查看"], ["paydetail", "计件薪资明细"]
     ]]] : []),
     ...(can("staff") ? [["m-staff", "员工管理", "employees", [
       ["admin", "员工列表"], ["roles", "岗位列表"], ["depts", "部门列表"]
@@ -198,7 +198,7 @@ function render() {
     payroll: vPayroll, settlements: vSettlements, admin: vAdmin, mine: vMine,
     roles: vRoles, roleauth: vRoleAuth, depts: vDepts,
     colors: vColors, sizes: vSizes, flags: vFlags, oplog: vOplog,
-    paybed: vPayBed, paydetail: vPayDetail, payday: vPayDay, payflow: vPayFlow, cutstat: vCutStat, yield: vYield, tickdesign: vTickDesign,
+    paybed: vPayBed, paydetail: vPayDetail, payflow: vPayFlow, cutstat: vCutStat, yield: vYield, tickdesign: vTickDesign,
     notifs: vNotifs, cutorders: vCutOrders, cutform: vCutForm, cutview: vCutView, cutprogress: vCutProgress, cutprint: vCutPrint,
     bundleprogress: vBundleProgress, procprogress: vProcProgress
   };
@@ -266,8 +266,7 @@ function labelTableCells() {
       }
       let shown = 0, col = 0;
       cells.forEach((td, i) => {
-        // 列名默认取表头；格子自己写了 data-l 就听它的（小计行那种「这一格不是本列的意思」）
-        const l = td.getAttribute("data-l") || heads[i] || "";
+        const l = heads[i] || "";
         td.setAttribute("data-l", l);
         if (td.classList.contains("pay-ops") || td.classList.contains("co-thumb")) return;
         if (i === ti) { td.classList.add("td-title"); return; }

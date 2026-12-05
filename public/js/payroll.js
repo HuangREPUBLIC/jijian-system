@@ -120,6 +120,7 @@ function vPayroll() {
     <button class="btn ghost block" ${list.length ? "" : "disabled"} onclick="A.payExportSummary()">导出汇总</button>
     <button class="btn ghost block" onclick="A.payExportByBed()">按床次导出</button>
     <button class="btn ghost block" onclick="A.payExportDetail()">明细导出</button>
+    <button class="btn ghost block" onclick="A.payExportByDay()">日产月结导出</button>
   </div></section>
 
   <section class="group">
@@ -269,6 +270,39 @@ Object.assign(A, {
       tot((r) => r.pieceWage), tot((r) => r.settled), tot((r) => r.unsettled)]);
     downloadCsv(payCsvName("按床次汇总"), [head, ...body]);
     toast(`已导出 ${rows.length} 张裁床单`);
+  },
+
+  // 日产月结账单：一人一组、每天一行，带当日件数/薪资和到这天为止的本月累计，每人末尾一行小计。
+  // 跟汇总导出是同一笔账，只是把「一人一行」摊成「一人每天一行」
+  async payExportByDay() {
+    let d;
+    try { d = await api("GET", "/payroll/by-day?" + payQuery()); }
+    catch (e) { return toast((e && e.error) || "取数据失败"); }
+    const byUser = new Map();
+    for (const r of (d.rows || [])) {
+      const g = byUser.get(r.userId) || { name: r.name, days: [], qty: 0, pieceWage: 0 };
+      g.days.push(r); g.qty += r.qty; g.pieceWage += r.pieceWage;
+      byUser.set(r.userId, g);
+    }
+    const list = [...byUser.values()].sort((a, b) => String(a.name).localeCompare(String(b.name), "zh-CN"));
+    if (!list.length) return toast("这段时间没有日产记录");
+    const body = [];
+    for (const g of list) {
+      g.days.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+      // 累计 = 这个人从区间第一天累到当天；姓名每行都写，拿去 Excel 筛选/透视才顺手
+      let acc = 0;
+      for (const x of g.days) {
+        acc += x.pieceWage;
+        body.push([g.name, x.date, num(x.qty), csvMoney(x.pieceWage), csvMoney(acc)]);
+      }
+      body.push([g.name + " 小计", g.days.length + " 天", num(g.qty), csvMoney(g.pieceWage), ""]);
+    }
+    const days = body.length - list.length;
+    const tot = (k) => list.reduce((n, g) => n + (Number(g[k]) || 0), 0);
+    body.push([`合计 ${list.length} 人`, "", num(tot("qty")), csvMoney(tot("pieceWage")), ""]);
+    downloadCsv(payCsvName("日产月结账单"),
+      [["姓名", "日期", "日产件数", "当日薪资", "累计薪资"], ...body]);
+    toast(`已导出 ${list.length} 人 · ${days} 个工作日`);
   },
 
   // 一条打点一行：核对"这笔钱是哪天、哪张单、哪一扎、哪道工序做出来的"

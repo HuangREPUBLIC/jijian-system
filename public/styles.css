@@ -1518,8 +1518,6 @@ img.sc-thumb:active{transform:scale(.96)}
   background:var(--card);box-shadow:1px 0 0 var(--line)}
 .pay-tbl tbody tr:hover td:nth-child(2){background:var(--bg)}
 .pay-tbl tfoot th{background:var(--bg);font-weight:600;color:var(--ink);border-top:1px solid var(--line-2)}
-/* 日产月结账单：每个人末尾那行小计（用 td 不用 th，手机端的卡片排版只认 td） */
-.pay-tbl tbody tr.pay-sum td{background:var(--bg);font-weight:600;color:var(--ink)}
 /* 无单价件数不为 0 要扎眼：这部分活算不出钱 */
 .pay-tbl .warn-n{color:var(--bad-ink);font-weight:600}
 .pay-ops{display:flex;gap:4px;flex-wrap:nowrap}
