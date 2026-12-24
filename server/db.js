@@ -283,6 +283,16 @@ const DDL = [
     created_at BIGINT NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 
+  // 入职申请：只存待审核的，通过（转成 users 一行）或拒绝后就删掉。不放 users 里，免得薪资/名单到处都要排除
+  `CREATE TABLE IF NOT EXISTS jj_join_requests (
+    id VARCHAR(64) PRIMARY KEY,
+    name VARCHAR(255) NOT NULL,
+    phone VARCHAR(32) NOT NULL,
+    password_hash VARCHAR(255) NOT NULL,
+    created_at BIGINT NOT NULL,
+    UNIQUE KEY uq_jjjoin_phone (phone)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+
   // 工资结算：一次结算 = 一行，打点记录用 jj_scan_records.settle_id 指回来。
   // 金额在结算那一刻定死（amount），之后改工价也不会动已结算的钱。
   `CREATE TABLE IF NOT EXISTS jj_wage_settlements (

@@ -1,7 +1,7 @@
 "use strict";
 // 账号：登录、当前用户、改密码、员工增删改、岗位列表、操作日志。
 const express = require("express");
-const { db, uid, getSetting, setSetting } = require("../db");
+const { db, pool, uid, getSetting, setSetting } = require("../db");
 const { AUTH_TREE, ALL_IDS, PARENT_OF } = require("../auth_tree");
 const A = require("../auth");
 const { logOp } = require("../oplog");
@@ -32,13 +32,80 @@ router.post("/password/change", A.authRequired, async (req, res) => {
 });
 
 /* ---------------- 手机号 + 密码登录 ---------------- */
-// 账号只能由管理员创建，员工不能自助注册
+// 账号由管理员直接建，或员工自己申请（/join）、管理员通过后才有
 router.post("/login", async (req, res) => {
   const { phone, password } = req.body || {};
-  const u = await db.prepare("SELECT * FROM users WHERE phone = ? AND deleted = 0").get(String(phone || "").trim());
+  const phoneT = String(phone || "").trim();
+  const u = await db.prepare("SELECT * FROM users WHERE phone = ? AND deleted = 0").get(phoneT);
+  if (!u) {
+    const j = await db.prepare("SELECT password_hash FROM jj_join_requests WHERE phone = ?").get(phoneT);
+    if (j && A.verifyPassword(password || "", j.password_hash))
+      return res.status(400).json({ error: "申请还在等管理员通过，通过后就能登录" });
+  }
   if (!u || !A.verifyPassword(password || "", u.password_hash))
     return res.status(400).json({ error: "手机号或密码不正确" });
   res.json({ token: A.signToken(u), user: await userPublicFull(u) });
+});
+
+/* ---------------- 入职申请：员工自己填，管理员审核 ---------------- */
+// shortcut: 不登录就能调，只用待审核总数封顶防刷；真被人刷满了再加短信验证码或按 IP 限流
+const MAX_PENDING_JOINS = 200;
+router.post("/join", async (req, res) => {
+  const b = req.body || {};
+  const name = String(b.name || "").trim(), phone = String(b.phone || "").trim(), password = String(b.password || "");
+  if (!name || name.length > 20) return res.status(400).json({ error: "请填写姓名（20 个字以内）" });
+  if (!/^1\d{10}$/.test(phone)) return res.status(400).json({ error: "请填写 11 位手机号" });
+  if (password.length < 4) return res.status(400).json({ error: "密码至少 4 位" });
+  if (await db.prepare("SELECT id FROM users WHERE phone = ? AND deleted = 0").get(phone))
+    return res.status(400).json({ error: "该手机号已有账号，直接登录就行" });
+  const DUP = "这个手机号已经申请过了，等管理员通过";
+  // 先查重再算密码哈希（哈希很吃 CPU），免得有人拿同一个号反复提交拖慢整个服务
+  if (await db.prepare("SELECT id FROM jj_join_requests WHERE phone = ?").get(phone)) return res.status(400).json({ error: DUP });
+  const { n } = await db.prepare("SELECT COUNT(*) AS n FROM jj_join_requests").get();
+  if (Number(n) >= MAX_PENDING_JOINS) return res.status(429).json({ error: "待审核的申请太多了，请联系管理员" });
+  // 重复申请不覆盖：否则别人拿同一个手机号再交一次，就能把密码换成他自己的
+  const r = await db.prepare("INSERT IGNORE INTO jj_join_requests(id,name,phone,password_hash,created_at) VALUES(?,?,?,?,?)")
+    .run(uid(), name, phone, A.hashPassword(password), Date.now());
+  if (!r.affectedRows) return res.status(400).json({ error: DUP });
+  // 只通知能审核的人
+  const staff = await db.prepare("SELECT id, role FROM users WHERE deleted = 0").all();
+  await notifyUsers(staff.filter((u) => A.can(u, "staff.edit")).map((u) => u.id),
+    `${name}（${phone}）申请加入，请审核`, "/admin/join");
+  res.json({ ok: true });
+});
+
+router.get("/join-requests", A.authRequired, async (req, res) => {
+  const rows = await db.prepare("SELECT id, name, phone, created_at FROM jj_join_requests ORDER BY created_at DESC").all();
+  res.json({ list: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, createdAt: r.created_at })) });
+});
+
+router.post("/join-requests/:id/approve", A.authRequired, A.managerRequired, async (req, res) => {
+  const { role, deptId } = req.body || {};
+  // 锁住这条申请再处理：两个管理员同时点通过 / 拒绝，只有先到的那个生效
+  const conn = await pool.getConnection();
+  let j;
+  try {
+    await conn.beginTransaction();
+    [[j]] = await conn.query("SELECT * FROM jj_join_requests WHERE id = ? FOR UPDATE", [req.params.id]);
+    if (!j) { await conn.rollback(); return res.status(404).json({ error: "这条申请已经处理过了" }); }
+    const [dup] = await conn.query("SELECT id FROM users WHERE phone = ? AND deleted = 0", [j.phone]);
+    if (dup.length) { await conn.rollback(); return res.status(400).json({ error: "该手机号已存在账号，这条申请可以直接拒绝" }); }
+    await conn.query("INSERT INTO users(id,name,phone,password_hash,role,dept_id,deleted,created_at) VALUES(?,?,?,?,?,?,0,?)",
+      [j.id, j.name, j.phone, j.password_hash, role || "worker", deptId || null, Date.now()]);
+    await conn.query("DELETE FROM jj_join_requests WHERE id = ?", [j.id]);
+    await conn.commit();
+  } catch (e) { await conn.rollback(); throw e; }
+  finally { conn.release(); }
+  await logOp(req.user.id, `通过入职申请：${j.name}（${j.phone}）`, "staff");
+  res.json({ user: A.userPublic(await A.userById(j.id)) });
+});
+
+router.delete("/join-requests/:id", A.authRequired, A.managerRequired, async (req, res) => {
+  const j = await db.prepare("SELECT * FROM jj_join_requests WHERE id = ?").get(req.params.id);
+  const r = j && await db.prepare("DELETE FROM jj_join_requests WHERE id = ?").run(j.id);
+  if (!r || !r.affectedRows) return res.status(404).json({ error: "这条申请已经处理过了" });
+  await logOp(req.user.id, `拒绝入职申请：${j.name}（${j.phone}）`, "staff");
+  res.json({ ok: true });
 });
 
 /* ---------------- 员工管理 ---------------- */

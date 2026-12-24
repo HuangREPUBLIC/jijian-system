@@ -22,7 +22,7 @@ async function call(method, path, token, body) {
   const aT = admLogin.j.token;
   ok((await call("POST", "/login", null, { phone: "13900000000", password: "wrong" })).status === 400, "密码错误登录不了");
 
-  // 员工账号只能由管理员建：建好后用默认密码 123456 登录
+  // 管理员直接建员工账号：建好后用默认密码 123456 登录
   const huanAdd = await call("POST", "/users", aT, { name: "李焕", phone: "13711112222", role: "worker" });
   ok(huanAdd.status === 200 && huanAdd.j.user.name === "李焕", "管理员手动添加员工");
   const huanLogin = await call("POST", "/login", null, { phone: "13711112222", password: "123456" });
@@ -343,6 +343,41 @@ async function call(method, path, token, body) {
   ok((await call("GET", "/users", aT)).j.users.some(u => u.id === quit.id), "复职后回到在职名单");
   ok((await call("POST", `/users/${quit.id}/restore`, aT)).status === 400, "在职的人不用再复职");
   ok((await call("POST", `/users/${quit.id}/restore`, wT)).status === 403, "普通员工不能让人复职");
+
+  // ---- 入职申请：员工自己申请，管理员通过后才能登录 ----
+  const applicant = { name: "申请人", phone: "13500001111", password: "abcd" };
+  const joinList = async () => (await call("GET", "/join-requests", aT)).j.list;
+  ok((await call("POST", "/join", null, { ...applicant, phone: "123" })).status === 400, "手机号不对不能申请");
+  ok((await call("POST", "/join", null, { ...applicant, name: " " })).status === 400, "不填姓名不能申请");
+  ok((await call("POST", "/join", null, { ...applicant, password: "abc" })).status === 400, "密码太短不能申请");
+  ok((await call("POST", "/join", null, { ...applicant, phone: "13900000000" })).status === 400, "已有账号的手机号不能再申请");
+  ok((await call("POST", "/join", null, { ...applicant, role: "admin" })).status === 200, "不登录就能提交申请");
+  ok((await call("POST", "/join", null, { ...applicant, password: "hacker" })).status === 400, "同一手机号重复申请被拒，不会覆盖密码");
+  const waiting = await call("POST", "/login", null, applicant);
+  ok(waiting.status === 400 && waiting.j.error.includes("等管理员通过"), "没通过之前登录不了，并说明在等审核");
+  ok(!(await call("GET", "/users", aT)).j.users.some(u => u.phone === applicant.phone), "没通过之前不在员工名单里");
+  ok((await call("GET", "/notifications", aT)).j.list.some(n => n.link === "/admin/join" && n.text.includes("申请人")), "管理员收到申请通知");
+  ok(!(await call("GET", "/notifications", roT)).j.list.some(n => n.link === "/admin/join"), "不能审核的人不收申请通知");
+  const jr = (await joinList()).find(x => x.phone === applicant.phone);
+  ok(!!jr && !("password_hash" in jr), "审核列表能看到申请，不带密码");
+  ok((await call("GET", "/join-requests")).status === 401, "未登录看不了申请列表");
+  ok((await call("GET", "/join-requests", wT)).status === 403, "普通员工看不了申请列表");
+  for (const p of ["/join-requests/", "/JOIN-requests", "/users/", "/operations/"])
+    ok((await call("GET", p, wT)).status === 403, `换个写法也绕不过权限：${p}`);
+  ok((await call("POST", `/join-requests/${jr.id}/approve`, wT)).status === 403, "普通员工不能审核");
+  ok((await call("POST", `/join-requests/${jr.id}/approve`, roT)).status === 403, "只读管理员不能审核");
+  ok((await call("DELETE", `/join-requests/${jr.id}`, roT)).status === 403, "只读管理员不能拒绝申请");
+  const both = await Promise.all([1, 2].map(() => call("POST", `/join-requests/${jr.id}/approve`, aT, {})));
+  ok(both.map(x => x.status).sort().join() === "200,404", "两个人同时点通过，只有一个生效");
+  const approved = both.find(x => x.status === 200);
+  ok(approved.status === 200 && approved.j.user.role === "worker", "通过申请，默认计件工（申请时自带的岗位不算数）");
+  ok((await call("POST", "/login", null, applicant)).status === 200, "通过后用自己设的密码登录");
+  ok((await call("POST", `/join-requests/${jr.id}/approve`, aT, {})).status === 404, "同一条申请不能通过两次");
+  await call("POST", "/join", null, { ...applicant, phone: "13500002222" });
+  const jr2 = (await joinList())[0];
+  await call("POST", "/users", aT, { name: "先建的", phone: "13500002222" });
+  ok((await call("POST", `/join-requests/${jr2.id}/approve`, aT, {})).status === 400, "申请期间手机号已建过账号就不能再通过");
+  ok((await call("DELETE", `/join-requests/${jr2.id}`, aT)).status === 200 && !(await joinList()).length, "拒绝后申请消失");
 
   // ---- 菲票模板（菲票设计器存的排版） ----
   const tplBody = { name: "测试菲票", widthMm: 40, heightMm: 60, paper: "none",

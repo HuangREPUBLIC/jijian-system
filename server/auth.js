@@ -42,7 +42,8 @@ async function authRequired(req, res, next) {
     if (!u || u.deleted) return res.status(401).json({ error: "账号不存在或已被删除" });
     req.user = u;
     // 权限只在这一处拦：按 method + 路径查权限点，所以以后新增接口也自动受管
-    const p = req.originalUrl.split("?")[0];
+    // Express 匹配路由不分大小写、也忽略末尾斜杠，这里要先归一，否则 /api/users/ 查不到权限点就被放行了
+    const p = req.originalUrl.split("?")[0].toLowerCase().replace(/\/+$/, "");
     if (!isAdmin(u) && !SELF_WRITE.some((re) => re.test(p))) {
       const need = authFor(req.method, p);
       if (need === "__unlisted__") return res.status(403).json({ error: "没有权限做这个操作" });

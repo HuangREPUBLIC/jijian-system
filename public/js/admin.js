@@ -1,13 +1,20 @@
 "use strict";
-// 管理：员工列表、改岗位、重置密码、增删员工。
+// 管理：员工列表、入职审核、改岗位、重置密码、增删员工。
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.admin = async () => {
-  const [u, r, d] = await Promise.all([
+  // 从「申请加入」的通知点进来（/admin/join）：落到入职审核，用过就清掉，不然切不回别的 tab
+  if (route.id === "join") {
+    state.emp.tab = "join"; route.id = null;
+    H.exec(() => history.replaceState(Object.assign({}, history.state, { id: null }), "", "/admin"));
+  }
+  const [u, r, d, j] = await Promise.all([
     api("GET", "/users" + (state.emp.tab === "left" ? "?status=left" : "")), api("GET", "/roles"),
-    api("GET", "/depts").catch(() => ({ depts: [] }))   // 没有部门权限就不显示部门，不挡住员工列表
+    api("GET", "/depts").catch(() => ({ depts: [] })),  // 没有部门权限就不显示部门，不挡住员工列表
+    api("GET", "/join-requests")
   ]);
   state.users = u.users || []; state.roles = r.roles || []; state.org.depts = d.depts || [];
+  state.joins = j.list || [];
 };
 // 部门下拉的选项，第一项是「不分部门」
 const deptOptions = () => [["", "不分部门"]].concat((state.org.depts || []).map(d => [d.id, d.name]));
@@ -37,11 +44,21 @@ function vAdmin() {
   const pg = pageSlice(list, f.page);
   const filtering = !!(kw || f.role || f.dept);
 
-  const left = f.tab === "left";
-  return `<section class="group"><div class="seg">
-    <button class="${left ? "" : "on"}" onclick="A.setEmpTab('on')">在职员工</button>
-    <button class="${left ? "on" : ""}" onclick="A.setEmpTab('left')">离职员工</button>
-  </div></section>
+  const left = f.tab === "left", joins = state.joins || [];
+  const tabs = `<section class="group"><div class="seg">${[["on", "在职员工"], ["left", "离职员工"],
+    ["join", "入职审核" + (joins.length ? `（${joins.length}）` : "")]].map(([k, t]) =>
+    `<button class="${f.tab === k ? "on" : ""}" onclick="A.setEmpTab('${k}')">${t}</button>`).join("")}</div></section>`;
+  if (f.tab === "join") return tabs + `<section class="group"><div class="card">${joins.length ? joins.map(j => `<div class="emp-item">
+      <span class="avatar mini">${esc(shortName(j.name))}</span>
+      <div class="emp-main">
+        <div class="emp-name">${esc(j.name)}</div>
+        <div class="emp-phone num">${esc(j.phone)} · ${fmtNotifTime(j.createdAt)}申请</div>
+      </div>
+      ${ed ? `<div class="emp-acts">
+        <button class="act-btn" onclick="A.approveJoin('${j.id}')">通过</button>
+        <button class="act-btn danger" onclick="A.rejectJoin('${j.id}')">拒绝</button></div>` : ""}
+    </div>`).join("") : emptyHtml("没有待审核的申请", "employees")}</div></section>`;
+  return `${tabs}
   ${listBarHtml({
     search: { id: "emp-kw", value: f.kw, ph: "搜姓名 / 手机号", handler: "A.setEmpKw" },
     addLabel: ed && !left ? "添加员工" : "", addFn: "A.addUser()",
@@ -83,7 +100,27 @@ Object.assign(A, {
   setEmpKw: debouncedSearch("_empT", "emp-kw", 300, (v) => { state.emp.kw = v; state.emp.page = 1; }),
   setEmpFilter(which, v) { state.emp[which] = v; state.emp.page = 1; render(); },
   resetEmpFilter() { state.emp = Object.assign(state.emp, { kw: "", role: "", dept: "", page: 1 }); render(); },
-  // 在职/离职是两份名单，切换要重新拉
+  approveJoin(id) {
+    const j = (state.joins || []).find(x => x.id === id); if (!j) return;
+    modal({
+      title: `通过 ${j.name} 的申请`, okText: "通过",
+      html: `<label class="m-field"><span>岗位</span>${selectHtml("jr-role", (state.roles || []).map(r => [r.k, r.label]), "worker")}</label>
+        <label class="m-field"><span>部门</span>${selectHtml("jr-dept", deptOptions(), "")}</label>`,
+      onOk: () => {
+        const role = val("jr-role") || "worker", deptId = val("jr-dept") || null;
+        run(() => api("POST", `/join-requests/${id}/approve`, { role, deptId }), "已通过，对方可以登录了");
+      }
+    });
+  },
+  rejectJoin(id) {
+    const j = (state.joins || []).find(x => x.id === id); if (!j) return;
+    modal({
+      title: "拒绝申请", danger: true, okText: "拒绝",
+      body: `确定拒绝 ${j.name}（${j.phone}）的申请吗？对方之后还可以重新申请。`,
+      onOk: () => run(() => api("DELETE", "/join-requests/" + id), "已拒绝")
+    });
+  },
+  // 几份名单切换时都重新拉
   setEmpTab(tab) {
     if (state.emp.tab === tab) return;
     Object.assign(state.emp, { tab, page: 1 });

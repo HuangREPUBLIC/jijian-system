@@ -2,8 +2,29 @@
 // 登录页、欢迎页，登录 / 退出。
 
 /* ---- 页面渲染 ---- */
-/* ---------- 登录 ---------- */
+/* ---------- 登录 / 申请加入 ---------- */
+let joinMode = false;   // 登录页切到了「申请加入」
+function vJoin() {
+  return `<div class="login-page"><div class="login-inner">
+    <div class="login-brand">
+      <div class="login-logo">${APP_LOGO}</div>
+      <p class="login-company">${esc(COMPANY_NAME)}</p>
+      <h1 class="login-title">申请加入</h1></div>
+    <div class="login-card">
+      <label class="lg-field"><span>姓名</span>
+        <input id="jn-name" autocomplete="name" maxlength="20" placeholder="请输入真实姓名"></label>
+      <label class="lg-field"><span>手机号</span>
+        <input id="jn-phone" inputmode="tel" autocomplete="username" maxlength="11" placeholder="11 位，以后用它登录"></label>
+      <label class="lg-field"><span>设置密码</span>
+        <input id="jn-pass" type="password" autocomplete="new-password" placeholder="至少 4 位"
+          onkeydown="if(event.key==='Enter')A.join()"></label>
+    </div>
+    <button class="btn block login-btn" onclick="A.join()">提交申请</button>
+    <button class="btn ghost block install-cta" onclick="A.setJoinMode(false)">已有账号，去登录</button>
+  </div></div>`;
+}
 function vLogin() {
+  if (joinMode) return vJoin();
   const installBtn = (isStandalone() || !isMobileDevice()) ? ""
     : `<button class="btn ghost block install-cta" onclick="A.install()">📲 安装到手机（像 App 一样用）</button>`;
   return `<div class="login-page"><div class="login-inner">
@@ -19,6 +40,7 @@ function vLogin() {
           onkeydown="if(event.key==='Enter')A.login()"></label>
     </div>
     <button class="btn block login-btn" onclick="A.login()">登 录</button>
+    <button class="btn ghost block install-cta" onclick="A.setJoinMode(true)">新员工？申请加入</button>
     ${installBtn}
   </div></div>`;
 }
@@ -43,6 +65,18 @@ Object.assign(A, {
         if (showWelcome) { showWelcome = false; render(); }
         toast((e && e.error) || "登录失败");
       }
+    });
+  },
+  setJoinMode(on) { joinMode = on; render(); window.scrollTo(0, 0); },
+  join() {
+    return guard("join", async () => {
+      const name = val("jn-name"), phone = val("jn-phone"), password = ($("jn-pass") || {}).value || "";
+      if (!name || !phone || !password) return toast("姓名、手机号和密码都要填");
+      try {
+        await api("POST", "/join", { name, phone, password });
+        A.setJoinMode(false);
+        modal({ title: "申请已提交", body: "等管理员通过后，用刚才的手机号和密码登录。", cancelOnly: true, cancelText: "知道了" });
+      } catch (e) { toast((e && e.error) || "提交失败"); }
     });
   },
   async enter(token, user) {
@@ -72,7 +106,7 @@ Object.assign(A, {
     if (state.scan.camOn) A.stopCamera();
     state.token = null; state.me = null;
     // 把上一个账号的数据一并清掉，换账号登录时不会先闪一下别人的数据
-    state.users = state.roles = state.processes = state.styles = state.styleOptions = null;
+    state.users = state.joins = state.roles = state.processes = state.styles = state.styleOptions = null;
     state.home = { today: 0 };
     state.notif = { unread: 0, list: null, recent: null };
     state.scan.records = state.scan.eff = null;

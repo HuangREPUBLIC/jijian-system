@@ -83,6 +83,8 @@ const WRITE_AUTH = [
   ["POST", /^\/api\/users$/, "staff.edit"],
   ["PATCH", /^\/api\/users\/[^/]+$/, "staff.edit"],
   ["DELETE", /^\/api\/users\/[^/]+$/, "staff.edit"],
+  ["POST", /^\/api\/join-requests\/[^/]+\/approve$/, "staff.edit"],
+  ["DELETE", /^\/api\/join-requests\/[^/]+$/, "staff.edit"],
   ["POST", /^\/api\/roles/, "staff.role"],
   ["DELETE", /^\/api\/roles/, "staff.role"],
   ["POST", /^\/api\/depts/, "staff.dept"],
@@ -104,6 +106,7 @@ const WRITE_AUTH = [
 // 只读接口 → 模块权限点。没登记的 GET 一律放行（打点、看进度这些人人都要看）。
 const READ_AUTH = [
   ["GET", /^\/api\/users$/, "staff"],
+  ["GET", /^\/api\/join-requests$/, "staff"],
   ["GET", /^\/api\/roles/, "staff"],
   ["GET", /^\/api\/depts/, "staff"],
   ["GET", /^\/api\/operations$/, "oplog"],
