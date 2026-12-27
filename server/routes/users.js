@@ -38,7 +38,7 @@ router.post("/login", async (req, res) => {
   const phoneT = String(phone || "").trim();
   const u = await db.prepare("SELECT * FROM users WHERE phone = ? AND deleted = 0").get(phoneT);
   if (!u) {
-    const j = await db.prepare("SELECT password_hash FROM jj_join_requests WHERE phone = ?").get(phoneT);
+    const j = await db.prepare("SELECT password_hash FROM jj_join_applies WHERE phone = ?").get(phoneT);
     if (j && A.verifyPassword(password || "", j.password_hash))
       return res.status(400).json({ error: "申请还在等管理员通过，通过后就能登录" });
   }
@@ -60,11 +60,11 @@ router.post("/join", async (req, res) => {
     return res.status(400).json({ error: "该手机号已有账号，直接登录就行" });
   const DUP = "这个手机号已经申请过了，等管理员通过";
   // 先查重再算密码哈希（哈希很吃 CPU），免得有人拿同一个号反复提交拖慢整个服务
-  if (await db.prepare("SELECT id FROM jj_join_requests WHERE phone = ?").get(phone)) return res.status(400).json({ error: DUP });
-  const { n } = await db.prepare("SELECT COUNT(*) AS n FROM jj_join_requests").get();
+  if (await db.prepare("SELECT id FROM jj_join_applies WHERE phone = ?").get(phone)) return res.status(400).json({ error: DUP });
+  const { n } = await db.prepare("SELECT COUNT(*) AS n FROM jj_join_applies").get();
   if (Number(n) >= MAX_PENDING_JOINS) return res.status(429).json({ error: "待审核的申请太多了，请联系管理员" });
   // 重复申请不覆盖：否则别人拿同一个手机号再交一次，就能把密码换成他自己的
-  const r = await db.prepare("INSERT IGNORE INTO jj_join_requests(id,name,phone,password_hash,created_at) VALUES(?,?,?,?,?)")
+  const r = await db.prepare("INSERT IGNORE INTO jj_join_applies(id,name,phone,password_hash,created_at) VALUES(?,?,?,?,?)")
     .run(uid(), name, phone, A.hashPassword(password), Date.now());
   if (!r.affectedRows) return res.status(400).json({ error: DUP });
   // 只通知能审核的人
@@ -75,7 +75,7 @@ router.post("/join", async (req, res) => {
 });
 
 router.get("/join-requests", A.authRequired, async (req, res) => {
-  const rows = await db.prepare("SELECT id, name, phone, created_at FROM jj_join_requests ORDER BY created_at DESC").all();
+  const rows = await db.prepare("SELECT id, name, phone, created_at FROM jj_join_applies ORDER BY created_at DESC").all();
   res.json({ list: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, createdAt: r.created_at })) });
 });
 
@@ -86,13 +86,13 @@ router.post("/join-requests/:id/approve", A.authRequired, A.managerRequired, asy
   let j;
   try {
     await conn.beginTransaction();
-    [[j]] = await conn.query("SELECT * FROM jj_join_requests WHERE id = ? FOR UPDATE", [req.params.id]);
+    [[j]] = await conn.query("SELECT * FROM jj_join_applies WHERE id = ? FOR UPDATE", [req.params.id]);
     if (!j) { await conn.rollback(); return res.status(404).json({ error: "这条申请已经处理过了" }); }
     const [dup] = await conn.query("SELECT id FROM users WHERE phone = ? AND deleted = 0", [j.phone]);
     if (dup.length) { await conn.rollback(); return res.status(400).json({ error: "该手机号已存在账号，这条申请可以直接拒绝" }); }
     await conn.query("INSERT INTO users(id,name,phone,password_hash,role,dept_id,deleted,created_at) VALUES(?,?,?,?,?,?,0,?)",
       [j.id, j.name, j.phone, j.password_hash, role || "worker", deptId || null, Date.now()]);
-    await conn.query("DELETE FROM jj_join_requests WHERE id = ?", [j.id]);
+    await conn.query("DELETE FROM jj_join_applies WHERE id = ?", [j.id]);
     await conn.commit();
   } catch (e) { await conn.rollback(); throw e; }
   finally { conn.release(); }
@@ -101,8 +101,8 @@ router.post("/join-requests/:id/approve", A.authRequired, A.managerRequired, asy
 });
 
 router.delete("/join-requests/:id", A.authRequired, A.managerRequired, async (req, res) => {
-  const j = await db.prepare("SELECT * FROM jj_join_requests WHERE id = ?").get(req.params.id);
-  const r = j && await db.prepare("DELETE FROM jj_join_requests WHERE id = ?").run(j.id);
+  const j = await db.prepare("SELECT * FROM jj_join_applies WHERE id = ?").get(req.params.id);
+  const r = j && await db.prepare("DELETE FROM jj_join_applies WHERE id = ?").run(j.id);
   if (!r || !r.affectedRows) return res.status(404).json({ error: "这条申请已经处理过了" });
   await logOp(req.user.id, `拒绝入职申请：${j.name}（${j.phone}）`, "staff");
   res.json({ ok: true });

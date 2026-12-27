@@ -12,9 +12,9 @@ if ("scrollRestoration" in history) history.scrollRestoration = "manual";   // �
   // 本地有 token 就直接拉数据（token 不过期）；URL 带页面（刷新/推送进来）就落到那一页，不一律回首页
   if (state.token) {
     showWelcome = true; route = target; render();
-    const p = api("GET", "/me").then(r => { state.me = r.user; return loadView(target.v).catch(e => { toast((e && e.error) || "加载失败"); }); })
+    const p = api("GET", "/me").then(r => { state.me = r.user; return loadView(target.v).catch(e => { loadErr = (e && e.error) || "加载失败"; toast(loadErr); }); })
       .catch(e => { bootError = (e && e.error) || "连接服务器失败"; });
-    await Promise.all([p, new Promise(r => setTimeout(r, 1200))]);
+    await Promise.all([p, new Promise(r => setTimeout(r, 400))]);
     if (state.me) startNotifPoll();
     else if (!state.token) { bootTarget = target.v === "home" ? null : target; route = { v: "home", id: null }; }
   } else if (target.v !== "home") bootTarget = target;

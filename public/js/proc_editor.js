@@ -45,7 +45,7 @@ function procEditorHtml() {
         value="${esc(dailyWage())}" ${can("tpl.edit") ? "" : "disabled"} onchange="A.saveDailyWage(this.value)">
       <span>元/天</span>
       ${can("tpl.edit") ? "" : `<span class="row-sub">没有改工序模板的权限</span>`}</div>
-    <div class="row-sub" style="padding:0 0 6px">工价 = 日工资基数 ÷ 日定额。改这个数会影响之后所有按日定额自动算出来的工价，已经填好的工价不动。</div>
+    <div class="row-sub" style="padding:0 12px 10px">工价 = 日工资基数 ÷ 日定额。改这个数会影响之后所有按日定额自动算出来的工价，已经填好的工价不动。</div>
   </div></section>
 
   <section class="group">

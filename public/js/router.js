@@ -83,7 +83,7 @@ window.addEventListener("popstate", (e) => {
   if (overlayOpen()) { closeTopOverlay(true); syncOverlayHistory(); return; }
   if (!me()) return;
   const st = e.state && e.state.v ? e.state : parseLocation();
-  go(st.v, st.id, { fromPop: true, y: st.y });
+  go(st.v, st.id, { fromPop: true, y: st.y, noAnim: e.hasUAVisualTransition });
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
@@ -100,6 +100,20 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
+// 离了 id 就换内容的页：换到另一张单 / 另一扎时先清掉上一份，不然会先看到别人的数据再跳成自己的
+const DETAIL_CLEAR = {
+  cutview() { state.cv = null; }, cutprogress() { state.pg = null; }, bundleprogress() { state.bp = null; },
+  procprogress() { state.pr = null; }, cutprint() { state.cp = null; }, payflow() { state.rep.detail = null; }
+};
+const detailId = {};     // 每个详情页上次看的是哪个 id
+let navSeq = 0;          // 每次换页 +1，晚回来的旧请求靠它认出自己已经过期
+let loadErr = "";        // 当前页数据没拉到的原因，render() 用它把骨架屏换成「重试」
+// 目标页在当前页下面 = 往里走，在上面 = 返回，其它（同级、底部 tab 之间）只淡入
+function navDir(from, to) {
+  const under = (v, top) => { for (let i = 0; v && i < 6; i++) { v = SUB_VIEWS[v]; if (v === top) return true; } return false; };
+  return under(to, from) ? "fwd" : under(from, to) ? "back" : "fade";
+}
+
 function go(v, id, opt) {
   const o = opt || {};
   if (!VIEW_SET[v]) { v = "home"; id = null; }
@@ -111,8 +125,12 @@ function go(v, id, opt) {
   if (v !== "processes") { state.tplEditing = null; }
   if (v !== "styles") { styleForm = null; clearPhotoDraft(); }
   if (!same) Object.keys(state.optUI).forEach(k => { state.optUI[k] = { open: false, kw: "" }; });
+  if (DETAIL_CLEAR[v]) { if (detailId[v] !== id) DETAIL_CLEAR[v](); detailId[v] = id; }
   notifPanelOpen = false; userMenuOpen = false;
+  pageAnim = same || o.noAnim ? null : { dir: navDir(route.v, v), t: 0 };
   route = { v, id };
+  const seq = ++navSeq;
+  loadErr = "";
   lightbox = null; renderLightbox();
   modalState = null; renderModal();
   if (!o.fromPop && history.pushState) {
@@ -126,10 +144,20 @@ function go(v, id, opt) {
       }
     });
   }
-  render(); window.scrollTo(0, 0);
-  // 出错也要重绘一次：loadView 里出错时已经把对应数据清空了，别让页面继续显示上一次的旧内容
-  loadView(v).then(() => { render(); if (o.y) window.scrollTo(0, o.y); })
-    .catch(e => { render(); toast((e && e.error) || "加载失败"); });
+  render();
+  // 返回时手上有上次的数据就直接回到原来的位置，不用先跳到顶再跳回来
+  window.scrollTo(0, o.y || 0);
+  const at = window.scrollY;
+  loadView(v).then(() => {
+    if (seq !== navSeq) return;                                    // 人已经去别的页了
+    render({ keep: true });
+    if (o.y && window.scrollY === at && at !== o.y) window.scrollTo(0, o.y);   // 刚才内容不够高没滚到位，且人没自己滚过
+  }).catch(e => {
+    if (seq !== navSeq) return;
+    // 出错也要重绘一次：loadView 里出错时已经把对应数据清空了，别让页面继续显示上一次的旧内容
+    loadErr = (e && e.error) || "加载失败";
+    render(); toast(loadErr);
+  });
 }
 
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */

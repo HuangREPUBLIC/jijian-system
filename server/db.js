@@ -284,7 +284,8 @@ const DDL = [
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 
   // 入职申请：只存待审核的，通过（转成 users 一行）或拒绝后就删掉。不放 users 里，免得薪资/名单到处都要排除
-  `CREATE TABLE IF NOT EXISTS jj_join_requests (
+  // 表名不能叫 jj_join_requests：线上库里还留着旧小程序的同名表，列不一样，IF NOT EXISTS 会直接跳过
+  `CREATE TABLE IF NOT EXISTS jj_join_applies (
     id VARCHAR(64) PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
     phone VARCHAR(32) NOT NULL,
@@ -482,6 +483,8 @@ async function init() {
   // 2i. 索引：进度按 (扎, 工序) 聚合；效率/薪资汇总按月份扫全员
   await addIdx("jj_scan_records", "idx_jjscan_bundle", "bundle_id, order_process_id");
   await addIdx("jj_scan_records", "idx_jjscan_date_user", "date, user_id");
+  // 裁床单列表 / 生产进度按单聚合完成数，四列都在索引里，不用回表
+  await addIdx("jj_scan_records", "idx_jjscan_order", "order_id, bundle_id, order_process_id, qty");
   await addIdx("jj_attendance", "idx_jjatt_date_user", "date, user_id");
   // 薪资页按「这个月已结/待结」拆分，要按结算单反查打点记录
   await addIdx("jj_scan_records", "idx_jjscan_settle", "settle_id");

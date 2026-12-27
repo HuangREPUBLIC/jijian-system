@@ -3,10 +3,12 @@
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.cutform = async () => {
+  const seq = navSeq;
   const [s2, o] = await Promise.all([
     state.styles ? Promise.resolve({ styles: state.styles }) : api("GET", "/styles"),
     api("GET", "/style-options").catch(() => ({}))
   ]);
+  if (seq !== navSeq) return;
   state.styles = s2.styles || [];
   setStyleOptions(o);
   const st = state.styles.find((x) => x.id === route.id);

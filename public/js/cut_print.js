@@ -3,15 +3,17 @@
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.cutprint = async () => {
+  const id = route.id, seq = navSeq;
   const [d, tt] = await Promise.all([
-    api("GET", "/cut-orders/" + route.id),
+    api("GET", "/cut-orders/" + id),
     api("GET", "/ticket-templates").catch(() => ({ list: [], defaultId: "" }))
   ]);
+  if (seq !== navSeq) return;   // 已经切到别的单了，别拿这张单的扎号范围去打那张
   state.td.list = tt.list || []; state.td.defaultId = tt.defaultId || "";
   const maxNo = d.bundles.length ? Math.max(...d.bundles.map(b => b.bundle_no)) : 1;
   const minNo = d.bundles.length ? Math.min(...d.bundles.map(b => b.bundle_no)) : 1;
   state.cp = {
-    orderId: route.id, order: d.order, bundleCount: d.bundles.length,
+    orderId: id, order: d.order, bundleCount: d.bundles.length,
     from: minNo, to: maxNo, picks: "", usePicks: false,
     // 有设计器模板就默认用默认那份，没有才退回内置版式
     copies: 1, template: tt.defaultId || "label60x40", rotate: false, perNote: false, showPrice: false,

@@ -200,6 +200,11 @@ router.get("/scan-all", A.authRequired, async (req, res) => {
   if (date) { where.push("s.date = ?"); args.push(date); }
   else { where.push("s.date LIKE ?"); args.push(month + "%"); }
   if (onlyUserId) { where.push("s.user_id = ?"); args.push(onlyUserId); }
+  // 首页只要一个总数：明细有条数上限，拿明细加总会少算
+  if (req.query.sum) {
+    const t = await db.prepare("SELECT COALESCE(SUM(s.qty),0) AS q FROM jj_scan_records s JOIN users u ON u.id = s.user_id WHERE " + where.join(" AND ")).get(...args);
+    return res.json({ qty: Number(t.q) || 0 });
+  }
   const rows = await db.prepare(
     SEL + where.join(" AND ") + " ORDER BY s.created_at DESC LIMIT " + (date ? 500 : 300)).all(...args);
 

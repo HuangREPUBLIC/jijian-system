@@ -11,6 +11,7 @@ LOADERS.roleauth = async () => {
     state.org.roles ? Promise.resolve({ roles: state.org.roles }) : api("GET", "/roles"),
     api("GET", "/auth-tree?role=" + encodeURIComponent(k))
   ]);
+  if (route.id !== k) return;
   state.org.roles = r.roles || [];
   state.org.auth = { k, tree: t.tree || [], checked: new Set(t.checked || []) };
 };
@@ -52,7 +53,7 @@ function vRoleAuth() {
   const n = a.checked.size;
   return `<section class="group"><div class="card">
       <div class="field row"><span>岗位</span><span>${esc(role ? role.label : a.k)}</span></div>
-      <div class="row-sub" style="padding:0 0 6px">勾上的是「能做」，父项是能不能进这个模块。
+      <div class="row-sub" style="padding:0 12px 10px">勾上的是「能做」，父项是能不能进这个模块。
         只勾父项不勾子项＝只看不改。</div>
     </div></section>
 

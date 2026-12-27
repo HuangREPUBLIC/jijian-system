@@ -173,5 +173,29 @@ ok(cnDayStr(new Date("2026-09-09T16:30:00Z")) === "2026-09-10", "UTC 16:30 落�
 // UTC 02:00 = 中国时间 10:00，还是同一天，不跨天
 ok(cnDayStr(new Date("2026-09-09T02:00:00Z")) === "2026-09-09", "UTC 02:00 不跨天，仍是当天");
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// —— 网慢时连点两个款式：先点的 A 最后才回来，不许覆盖 B（否则一保存就把 A 的工序写进 B）——
+(async () => {
+  const fs = require("fs"), vm = require("vm"), wait = {};
+  const src = (f) => fs.readFileSync(path.join(__dirname, "..", "public", "js", f), "utf8");
+  const ctx = vm.createContext({
+    LOADERS: {}, A: {}, debouncedSearch: () => () => {}, COMPANY_NAME: "", route: {}, navSeq: 0, state: { styles: [{ id: "A" }, { id: "B" }], td: {}, rep: {}, pay: {}, scan: {} },
+    getDailyWage: async () => ({ value: 100 }),
+    api: (m, u) => /^\/(roles|ticket-templates)/.test(u) ? Promise.resolve({}) : new Promise((r) => { wait[u] = r; })
+  });
+  for (const f of ["styles.js", "cut_print.js"]) vm.runInContext(src(f), ctx);
+  // 先开 A 再开 B，B 先回、A 后回
+  const race = async (view, url, reply) => {
+    const open = (id) => { ctx.route = { v: view, id }; ctx.navSeq++; return ctx.LOADERS[view](); };
+    const a = open("A"), b = open("B");
+    wait[url("B")](reply("B")); await b;
+    wait[url("A")](reply("A")); await a;
+  };
+  await race("styleprocs", (id) => `/styles/${id}/processes`, (id) => ({ list: [{ name: id + "工序", unit_price: 1, daily_quota: 909 }] }));
+  ok(ctx.state.pe.styleId === "B" && ctx.state.pe.items[0].name === "B工序", "修改工序：晚到的 A 款不会盖掉 B 款");
+  ok(ctx.state.pe.items[0].dailyQuota === 909, "修改工序：日定额带进编辑器，保存时不会被清空");
+  await race("cutprint", (id) => "/cut-orders/" + id, (id) => ({ order: { id }, bundles: [] }));
+  ok(ctx.state.cp.orderId === "B" && ctx.state.cp.order.id === "B", "打印菲票：抬头和扎号始终是同一张单");
+})().catch((e) => ok(false, "切换款式竞态测试报错：" + e.message)).then(() => {
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+});

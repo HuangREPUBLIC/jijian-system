@@ -121,12 +121,15 @@ async function completedByOrder(orderId) {
 async function progressByOrders(orderIds) {
   if (!orderIds.length) return {};
   const ph = orderIds.map(() => "?").join(",");
-  const procRows = await db.prepare(`SELECT id, order_id FROM jj_cut_order_processes WHERE order_id IN (${ph})`).all(...orderIds);
-  const bundleRows = await db.prepare(`SELECT id, order_id, qty FROM jj_cut_bundles WHERE order_id IN (${ph})`).all(...orderIds);
-  const scanRows = await db.prepare(
-    `SELECT bundle_id, order_process_id, SUM(qty) AS done FROM jj_scan_records
-     WHERE order_id IN (${ph}) AND bundle_id IS NOT NULL
-     GROUP BY bundle_id, order_process_id`).all(...orderIds);
+  // 分组带上 order_id 才跟 idx_jjscan_order 的顺序一致，直接按索引走；少了它要建临时表，慢十几倍
+  const [procRows, bundleRows, scanRows] = await Promise.all([
+    db.prepare(`SELECT id, order_id FROM jj_cut_order_processes WHERE order_id IN (${ph})`).all(...orderIds),
+    db.prepare(`SELECT id, order_id, qty FROM jj_cut_bundles WHERE order_id IN (${ph})`).all(...orderIds),
+    db.prepare(
+      `SELECT bundle_id, order_process_id, SUM(qty) AS done FROM jj_scan_records
+       WHERE order_id IN (${ph}) AND bundle_id IS NOT NULL
+       GROUP BY order_id, bundle_id, order_process_id`).all(...orderIds)
+  ]);
   const procsOf = {}, bundlesOf = {}, doneOf = {};
   procRows.forEach((r) => (procsOf[r.order_id] || (procsOf[r.order_id] = [])).push(r.id));
   bundleRows.forEach((r) => (bundlesOf[r.order_id] || (bundlesOf[r.order_id] = [])).push(r));
@@ -263,11 +266,13 @@ router.get("/cut-orders", A.authRequired, async (req, res) => {
   }
   if (customerKw) { where.push("o.customer LIKE ?"); args.push(`%${customerKw}%`); }
   const tail = `${ORDER_JOIN_STYLE} WHERE ${where.join(" AND ")}`;
-  const rows = await fillMissingCovers(await db.prepare(
-    `SELECT ${ORDER_LIST_COLS}
+  const [found, cnt] = await Promise.all([
+    db.prepare(`SELECT ${ORDER_LIST_COLS}
      ${tail} ORDER BY o.cut_date DESC, o.created_at DESC LIMIT ${limit} OFFSET ${offset}`).all(...args),
-  "style_id", "style_image", "style_image_count");
-  const total = (await db.prepare(`SELECT COUNT(*) c ${tail}`).get(...args)).c;
+    db.prepare(`SELECT COUNT(*) c ${tail}`).get(...args)
+  ]);
+  const rows = await fillMissingCovers(found, "style_id", "style_image", "style_image_count");
+  const total = cnt.c;
   const prog = await progressByOrders(rows.map((r) => r.id));
   const out = { list: rows.map((r) => {
     const g = prog[r.id] || { completed: 0, percent: 0 };

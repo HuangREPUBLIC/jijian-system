@@ -88,7 +88,7 @@ Object.assign(A, {
     bootTarget = null;
     route = target;
     H.exec(() => history.replaceState({ v: target.v, id: target.id, depth: 0 }, "", routeUrl(target.v, target.id)));
-    await Promise.all([loadView(target.v).catch(() => { }), new Promise(r => setTimeout(r, 1200))]);
+    await Promise.all([loadView(target.v).catch(e => { loadErr = (e && e.error) || "加载失败"; }), new Promise(r => setTimeout(r, 400))]);
     showWelcome = false; render();
     startNotifPoll();
   },
@@ -109,7 +109,7 @@ Object.assign(A, {
     state.users = state.joins = state.roles = state.processes = state.styles = state.styleOptions = null;
     state.home = { today: 0 };
     state.notif = { unread: 0, list: null, recent: null };
-    state.scan.records = state.scan.eff = null;
+    state.scan.records = state.scan.eff = state.scan.staff = null;
     state.pay.list = state.pay.mine = null; state.pay.editing = "";
     styleForm = null; clearPhotoDraft(); state.tplEditing = null;
     lightbox = null; renderLightbox(); modalState = null; renderModal();

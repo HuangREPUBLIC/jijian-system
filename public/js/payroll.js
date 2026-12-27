@@ -58,11 +58,17 @@ function payFilterHtml() {
     ${sel(["order", "床次"], opt(o.orders, (x) => [x.id,
       `${x.style_code || x.style_name || "—"} · 床次${x.bed_no}`]), p.orderId, "orderId")}
     ${sel(["style", "款式"], opt(o.styles, (x) => [x.id, `${x.code || "—"} ${x.name || ""}`]), p.styleId, "styleId")}
-    ${dirty ? `<label class="field"><span>&nbsp;</span>
+    ${dirty ? `<label class="field"><span class="lab-gap">&nbsp;</span>
       <button class="btn ghost mini block" onclick="A.resetPayFilter()">重置筛选</button></label>` : ""}
   </div></div></section>`;
 }
 
+// 打印 / 导出这几个按钮：电脑端直接排开；手机上一字摆开要占大半屏，收进一个底部弹层（A.payMore）
+const payExportBtns = (n, cls) => [
+  ["打印汇总", "payPrintSummary", !n], ["导出汇总", "payExportSummary", !n],
+  ["按床次导出", "payExportByBed"], ["明细导出", "payExportDetail"], ["日产月结导出", "payExportByDay"]
+].map(([t, fn, off]) => `<button class="btn ghost block ${cls}" ${off ? "disabled" : ""} onclick="${
+  cls ? "" : "A.modalCancel();"}A.${fn}()">${t}</button>`).join("");
 function vPayroll() {
   if (!isManager()) return `<div class="card"><div class="empty">仅管理员或主管可访问</div></div>`;
   const p = state.pay;
@@ -116,16 +122,13 @@ function vPayroll() {
     ${canSettle && pending.length ? `<button class="btn block" onclick="A.settleAll()">${
       picked.length ? `结算选中的 ${picked.length} 人` : `结算（${pending.length} 人待结）`}</button>` : ""}
     <button class="btn ghost block" onclick="go('settlements')">结算记录</button>
-    <button class="btn ghost block" ${list.length ? "" : "disabled"} onclick="A.payPrintSummary()">打印汇总</button>
-    <button class="btn ghost block" ${list.length ? "" : "disabled"} onclick="A.payExportSummary()">导出汇总</button>
-    <button class="btn ghost block" onclick="A.payExportByBed()">按床次导出</button>
-    <button class="btn ghost block" onclick="A.payExportDetail()">明细导出</button>
-    <button class="btn ghost block" onclick="A.payExportByDay()">日产月结导出</button>
+    ${payExportBtns(list.length, "desk-only")}
+    <button class="btn ghost block phone-only" onclick="A.payMore(${list.length})">打印 / 导出</button>
   </div></section>
 
   <section class="group">
     <div class="group-title">${esc(p.from)} ~ ${esc(p.to)}${list.length ? ` · ${list.length} 人` : ""}</div>
-    ${list.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl">
+    ${list.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl" data-card-cols="岗位,完成件数,计件薪资(元),待结算(元)">
       <thead><tr>${COLS.map((c) => `<th>${c}</th>`).join("")}</tr></thead>
       <tbody>${list.map(row).join("")}</tbody>
       <tfoot><tr>
@@ -153,7 +156,7 @@ function vSettlements() {
       ${dateFieldHtml("set-to", p.setTo, "A.setSetDate('setTo',this.value)")}</div></label>
     <label class="field wide"><span>快捷</span>
       <div class="seg">${SET_RANGES.map(([k, t]) => chip(k, t)).join("")}</div></label>
-    <label class="field"><span>&nbsp;</span><div class="filter-acts">
+    <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
       <button class="btn mini" onclick="A.reloadSettlements()">搜索</button>
       <button class="btn ghost mini" onclick="A.resetSetFilter()">重置</button></div></label>
   </div></div></section>`;
@@ -224,6 +227,7 @@ async function payFetchScans() {
 }
 
 Object.assign(A, {
+  payMore(n) { modal({ title: "打印 / 导出", html: `<div class="btn-stack">${payExportBtns(n, "")}</div>`, cancelOnly: true }); },
   // 打印汇总：数据已经在 state 里，不用 await —— 跨过 await 就不再算用户手势，
   // Safari 会把 print() 当成自动打印拦掉（跟 cut_print.js 里同一个坑）
   payPrintSummary() {

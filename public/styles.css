@@ -93,6 +93,14 @@ a{color:var(--violet-2);text-decoration:none}
 /* ---------- 页面容器 ---------- */
 .page{max-width:820px;margin:0 auto;padding:14px 14px calc(78px + var(--safe-b));}
 @media(min-width:820px){ .page{padding-bottom:36px} }
+/* 换页：正文淡入；手机上进下一级从右边来、返回从左边来，方向跟手势一致。一天要换上百次页，所以短、位移小 */
+#app{overflow-x:clip}
+.page.enter{animation:pageIn 180ms var(--ease-out) backwards}
+@media(max-width:819.98px){
+  .page.enter-fwd{--from-x:18px}
+  .page.enter-back{--from-x:-18px}
+}
+@keyframes pageIn{from{opacity:0;transform:translate3d(var(--from-x,0),0,0)}}
 
 /* ---------- 分组区块（iOS inset grouped） ---------- */
 .group{margin-bottom:22px}
@@ -336,7 +344,7 @@ table.pe-tbl{font-size:var(--fs-sm);font-variant-numeric:tabular-nums}
 .pg-btn{min-width:32px;height:32px;padding:0 8px;border:0;border-radius:var(--radius-sm);background:var(--card);
   color:var(--ink);font-size:var(--fs-sub);font-variant-numeric:tabular-nums;cursor:pointer;
   box-shadow:inset 0 0 0 .5px var(--line-2)}
-.pg-btn:hover:not([disabled]){background:var(--bg)}
+@media(hover:hover) and (pointer:fine){ .pg-btn:hover:not([disabled]){background:var(--bg)} }
 .pg-btn.on{background:var(--violet);color:#fff;box-shadow:none;font-weight:600}
 .pg-btn[disabled]{opacity:.35;cursor:default}
 .pg-gap{color:var(--ink-3);padding:0 2px}
@@ -509,7 +517,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .dh-user{display:none}
 .dbell{display:none;background:none;border:0;cursor:pointer;color:var(--ink-2);width:36px;height:36px;
   border-radius:var(--radius-pill);align-items:center;justify-content:center;position:relative}
-.dbell:hover{background:var(--bg)}
+@media(hover:hover) and (pointer:fine){ .dbell:hover{background:var(--bg)} }
 .dbell svg{width:21px;height:21px}
 .dbell-dot{position:absolute;top:1px;right:1px;min-width:16px;height:16px;padding:0 4px;border-radius:var(--radius-pill);
   background:var(--bad);color:#fff;font-size:var(--fs-micro);font-weight:700;display:flex;align-items:center;justify-content:center;line-height:1}
@@ -527,7 +535,8 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .notif-item{position:relative;display:flex;gap:10px;align-items:flex-start;padding:11px 14px;cursor:pointer;
   background:var(--card);border-bottom:.5px solid var(--line);transition:background-color 140ms ease}
 .notif-item:last-child{border-bottom:0}
-.notif-item:hover,.notif-item:active{background:var(--bg)}
+.notif-item:active{background:var(--bg)}
+@media(hover:hover) and (pointer:fine){ .notif-item:hover{background:var(--bg)} }
 .notif-item.unread{background:var(--lilac-soft);box-shadow:inset 3px 0 0 var(--violet-2)}
 .notif-item .avatar{margin-top:1px}
 .notif-main{flex:1;min-width:0}
@@ -552,6 +561,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
   .btn:active,.tab:active,.tool:active,.act-btn:active{transform:none}
   .msg{transition:opacity 200ms ease}
   .mask.show,.mask.show .modal,.lightbox{animation:fadeIn 150ms ease}
+  .page.enter{--from-x:0 !important}
 }
 
 
@@ -662,7 +672,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 /* ---------- 生产进度 ---------- */
 .bundle-card{margin-bottom:10px}
 /* 工序进展的环形进度：conic-gradient 画环，不引图表库 */
-.ring-wrap{display:flex;align-items:center;gap:16px;padding:12px 0}
+.ring-wrap{display:flex;align-items:center;gap:16px;padding:12px}
 .ring{position:relative;width:88px;height:88px;flex:none;border-radius:50%;
   display:grid;place-items:center;
   background:conic-gradient(var(--brand) calc(var(--p) * 1%), var(--line) 0)}
@@ -723,7 +733,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .dr-pair .date-btn{justify-content:flex-start}
 
 /* 卡片内单独一行的小操作按钮：跟卡片左右留白对齐，不要贴边 */
-.qty-edit-row{display:flex;padding:2px 12px 12px}
+.qty-edit-row{display:flex;gap:8px;padding:2px 12px 12px}
 .bundle-card .qty-edit-row{padding-top:0}
 
 /* 查看裁床单单头卡里的工序行 */
@@ -962,6 +972,8 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 @keyframes sk{0%{background-position:100% 50%}100%{background-position:0 50%}}
 .sk-row{display:flex;align-items:center;gap:12px;padding:14px 16px;border-bottom:.5px solid var(--line)}
 .sk-row:last-child{border-bottom:0}
+/* 骨架屏晚 150ms 才出来：数据通常比这快，免得每次换页都闪一下灰条 */
+.card[aria-busy=true],.sk-row{animation:fadeIn 160ms ease 150ms backwards}
 .sk-av{width:40px;height:40px;border-radius:var(--radius-sm);flex:none}
 .sk-lines{flex:1;display:flex;flex-direction:column;gap:8px}
 .sk-l1{height:13px;width:46%}
@@ -988,7 +1000,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
   background:rgba(0,0,0,.55);color:#fff;font-size:var(--fs-micro);line-height:18px;text-align:center;pointer-events:none}
 .sc-noimg{display:flex;align-items:center;justify-content:center;color:var(--ink-3)}
 .sc-noimg svg{width:24px;height:24px}
-img.sc-thumb{transition:transform 140ms var(--ease-out)}
+img.sc-thumb{font-size:0;transition:transform 140ms var(--ease-out)}   /* 图坏了别让替代文字撑出框 */
 img.sc-thumb:active{transform:scale(.96)}
 /* 长列表：屏幕外的卡片先不排版不绘制，几百个款式滑起来也不卡（老内核不认这个属性，照常渲染） */
 .style-card,.bundle-card{content-visibility:auto;contain-intrinsic-size:auto 170px}
@@ -1098,12 +1110,13 @@ img.sc-thumb:active{transform:scale(.96)}
   transition:background-color 140ms ease,color 140ms ease}
 .notif-x svg{width:13px;height:13px}
 .notif-x::after{content:"";position:absolute;top:-8px;right:-8px;bottom:-8px;left:-8px}
-.notif-x:hover,.notif-x:focus-visible{background:var(--bad-soft);color:var(--bad-ink)}
+.notif-x:focus-visible{background:var(--bad-soft);color:var(--bad-ink)}
+@media(hover:hover) and (pointer:fine){ .notif-x:hover{background:var(--bad-soft);color:var(--bad-ink)} }
 /* 桌面端铃铛面板 */
 .dbell-acts{display:flex;gap:2px}
 .dbell-acts .link-btn{font-size:var(--fs-cap);min-height:28px;padding:4px 8px}
 .dbell-foot{border:0;border-top:.5px solid var(--line);background:none;padding:12px;font-size:var(--fs-sub);color:var(--violet-2);cursor:pointer}
-.dbell-foot:hover{background:var(--bg)}
+@media(hover:hover) and (pointer:fine){ .dbell-foot:hover{background:var(--bg)} }
 .dbell .dbell-dot{box-shadow:0 0 0 2px var(--card)}
 
 /* ---------- 下拉刷新指示器 ---------- */
@@ -1189,7 +1202,7 @@ img.sc-thumb:active{transform:scale(.96)}
 .td-chips{display:flex;flex-wrap:wrap;gap:6px}
 .td-chip{border:1px solid var(--line-2);background:var(--card);color:var(--ink);cursor:pointer;
   font-size:var(--fs-cap);padding:6px 10px;border-radius:var(--radius-sm);white-space:nowrap}
-.td-chip:hover{border-color:var(--violet-2);color:var(--violet-2)}
+@media(hover:hover) and (pointer:fine){ .td-chip:hover{border-color:var(--violet-2);color:var(--violet-2)} }
 .td-chip.alt{background:var(--lilac-soft);border-color:transparent;color:var(--violet-2)}
 .td-side .field{padding:0 0 10px;border:0;background:none}
 .td-grid2{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
@@ -1325,8 +1338,8 @@ img.sc-thumb:active{transform:scale(.96)}
   .navbar{border-bottom:1px solid var(--line)}
   .navbar-in{height:50px;gap:10px}
   .nav-title{text-align:left;font-size:var(--fs-lg);font-weight:600}
-  .dbreadcrumb{display:flex;align-items:center;gap:5px;max-width:1240px;
-    padding:12px 12px 0;font-size:var(--fs-cap);color:var(--ink-3)}
+  .dbreadcrumb{display:flex;align-items:center;gap:5px;background:var(--nav-bg);
+    padding:10px 12px 0;font-size:var(--fs-cap);color:var(--ink-3)}
   .dbc-link{background:none;border:0;padding:0;font:inherit;color:var(--ink-2);cursor:pointer}
   .dbc-link:hover{color:var(--violet-2)}
   .dbc-group{color:var(--ink-2)}
@@ -1513,14 +1526,23 @@ img.sc-thumb:active{transform:scale(.96)}
 .pay-tbl{min-width:900px}
 .pay-tbl .num{text-align:right;white-space:nowrap}
 .pay-tbl td,.pay-tbl th{white-space:nowrap}
-.pay-tbl tbody tr:hover{background:var(--bg)}
+@media(hover:hover) and (pointer:fine){ .pay-tbl tbody tr:hover{background:var(--bg)} }
 .pay-tbl td:nth-child(2),.pay-tbl thead th:nth-child(2){position:sticky;left:0;z-index:1;
   background:var(--card);box-shadow:1px 0 0 var(--line)}
-.pay-tbl tbody tr:hover td:nth-child(2){background:var(--bg)}
+@media(hover:hover) and (pointer:fine){ .pay-tbl tbody tr:hover td:nth-child(2){background:var(--bg)} }
 .pay-tbl tfoot th{background:var(--bg);font-weight:600;color:var(--ink);border-top:1px solid var(--line-2)}
 /* 无单价件数不为 0 要扎眼：这部分活算不出钱 */
 .pay-tbl .warn-n{color:var(--bad-ink);font-weight:600}
-.pay-ops{display:flex;gap:4px;flex-wrap:nowrap}
+.pay-ops{white-space:nowrap}
+.btn-stack{display:grid;gap:8px}
+@media(min-width:1024px){
+  .phone-only{display:none}
+  /* 列一多，最右边的操作按钮就滚出屏幕外了：吸在右边，不用横着拉也点得到 */
+  .tbl td.pay-ops:last-child,.tbl:has(td.pay-ops:last-child) thead th:last-child{
+    position:sticky;right:0;z-index:1;background:var(--card);box-shadow:-1px 0 0 var(--line)}
+  .pay-tbl td,.pay-tbl th{padding-left:8px;padding-right:8px}
+  .tbl tbody tr:hover td.pay-ops:last-child{background:var(--bg)}
+}
 
 /* 工资条打印里的两列键值表 */
 @media print{
@@ -1538,7 +1560,7 @@ img.sc-thumb:active{transform:scale(.96)}
 .cut-tbl{min-width:1100px}
 .cut-tbl .num{text-align:right;white-space:nowrap}
 .cut-tbl td,.cut-tbl th{white-space:nowrap}
-.cut-tbl tbody tr:hover{background:var(--bg)}
+@media(hover:hover) and (pointer:fine){ .cut-tbl tbody tr:hover{background:var(--bg)} }
 .cut-tbl .co-thumb{width:46px;padding:4px 8px}
 .cut-tbl .co-thumb img,.cut-tbl .co-thumb .sc-thumb{width:38px;height:38px;border-radius:var(--radius-xs);object-fit:cover;display:block}
 /* 备注可能很长，给个上限并省略，别把表撑爆 */
@@ -1600,6 +1622,11 @@ img.sc-thumb:active{transform:scale(.96)}
     white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:var(--fs-sm);line-height:1.5}
   /* 列名比取值小半档：灰字当标签看，也给取值多腾出点宽度 */
   .tbl td::before{content:attr(data-l) "：";color:var(--ink-2);font-size:var(--fs-cap)}
+  .tbl td:not([data-l])::before,.tbl td[data-l=""]::before{content:none}   /* 没列名就别留一个光秃秃的冒号 */
+  table.tbl td.td-ctl{grid-row:1;grid-column:-2 / -1;justify-self:end;align-self:center;z-index:1;overflow:visible}
+  .pay-tbl td:nth-child(2){position:static;box-shadow:none}   /* 吸左边是横滚表格用的，卡片里会多出一条竖线 */
+  .tbl .sw{vertical-align:middle}
+  .field>.lab-gap,.desk-only{display:none}   /* 占位的空标签只为电脑端对齐用 */
   .tbl td.td-off{display:none}                       /* 空值、序号、第 6 项之后：手机上不显示 */
   /* 标题永远钉在卡片第一行：它在表里是第几列不一定（裁床单的款号排在类型/床次后面），
      不写死行号的话标题会夹在键值中间 */
@@ -1610,7 +1637,7 @@ img.sc-thumb:active{transform:scale(.96)}
   .tbl tr.has-thumb > td.co-thumb{grid-column:1;grid-row:1 / span 4;align-self:start}
   .tbl tr.has-thumb > td.td-title{grid-column:2 / -1}
   .tbl td.pay-ops{grid-column:1 / -1;display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px;padding-top:7px;overflow:visible}
-  .tbl td.co-thumb{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px}
+  table.tbl td.co-thumb{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:6px;width:64px;padding:0}
   /* 进度条那格占满一行，不然条子和百分比会被挤到第二行去 */
   .tbl td.pc-prog{grid-column:1 / -1;display:flex;align-items:center;gap:6px;overflow:visible}
   .tbl tr.has-thumb > td.pc-prog{grid-column:2 / -1}
@@ -1620,6 +1647,9 @@ img.sc-thumb:active{transform:scale(.96)}
   .tbl td input[type=checkbox]{margin-left:auto}
   .mx-tbl{display:table}        /* 颜色×尺码矩阵本来就是二维表，拆开就没意义了 */
   .mx-tbl tbody,.mx-tbl tr,.mx-tbl td,.mx-tbl th{display:revert}
+  .tbl.mx-tbl td{padding:9px 12px}
+  .tbl.mx-tbl td.num{text-align:right}
+  .tbl.mx-tbl th.num{text-align:right}
   .mx-tbl thead{display:table-header-group}
   .tbl-wrap.matrix{overflow-x:auto}
 }

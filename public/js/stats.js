@@ -42,7 +42,7 @@ function vCutStat() {
           <button class="${byStyle ? "" : "on"}" onclick="A.setCsMode('order')">按裁床单</button>
           <button class="${byStyle ? "on" : ""}" onclick="A.setCsMode('style')">按款式</button>
         </div></label>
-      <label class="field"><span>&nbsp;</span><div class="filter-acts">
+      <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
         <button class="btn mini" onclick="A.applyCsKw()">搜索</button>
         <button class="btn ghost mini" onclick="A.csClear()">清空</button></div></label>
     </div>
@@ -136,7 +136,7 @@ function vYield() {
       ${dateFieldHtml("y-from", y.from, "A.setYldDate('from',this.value)")}
       <span class="dr-sep">~</span>
       ${dateFieldHtml("y-to", y.to, "A.setYldDate('to',this.value)")}</div></label>
-    <label class="field"><span>&nbsp;</span><div class="filter-acts">
+    <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
       <button class="btn mini" onclick="A.reloadYld()">搜索</button>
       <button class="btn ghost mini" onclick="A.resetYld()">重置</button></div></label>
   </div></div></section>`;

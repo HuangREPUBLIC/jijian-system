@@ -40,7 +40,7 @@ function vOplog() {
         ${dateFieldHtml("op-to", o.to, "A.setOpDate('to',this.value)")}</div></label>
       <label class="field wide"><span>快捷</span>
         <div class="seg">${OP_RANGES.map(([k, t]) => chip(k, t)).join("")}</div></label>
-      <label class="field"><span>&nbsp;</span><div class="filter-acts">
+      <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
         <button class="btn mini" onclick="A.applyOpKw()">搜索</button>
         <button class="btn ghost mini" onclick="A.resetOpFilter()">重置</button></div></label>
     </div></div></section>`;

@@ -3,26 +3,26 @@
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.home = async () => {
-  const scan = await api("GET", "/scan?date=" + todayStr()).catch(() => ({ records: [] }));
+  const month = monthStr(), day = todayStr(), mgr = isManager();
+  // 一次全发出去：串行的话弱网下每多一轮就多等一个来回
+  const [scan, users, all, pay, notif, mine] = await Promise.all([
+    api("GET", "/scan?date=" + day).catch(() => ({ records: [] })),
+    mgr ? api("GET", "/users").catch(() => ({ users: [] })) : null,
+    mgr ? api("GET", "/scan-all?sum=1&date=" + day).catch(() => ({ qty: 0 })) : null,
+    mgr ? api("GET", "/payroll/summary?month=" + month).catch(() => ({ list: [] })) : null,
+    mgr ? api("GET", "/notifications").catch(() => ({ list: [] })) : null,
+    mgr ? null : api("GET", `/payroll/mine?month=${month}`).catch(() => null)
+  ]);
   state.home.today = (scan.records || []).reduce((s, r) => s + Number(r.qty || 0), 0);
-  const month = monthStr();
-  if (isManager()) {
+  if (mgr) {
     // 管理员看的是全局概况：在职人数/今日全员完成/本月工资总额，不是自己的计件数据(管理员不计件)
-    const [users, scanAll, paySummary] = await Promise.all([
-      api("GET", "/users").catch(() => ({ users: [] })),
-      api("GET", "/scan-all?date=" + todayStr()).catch(() => ({ records: [] })),
-      api("GET", "/payroll/summary?month=" + month).catch(() => ({ list: [] }))
-    ]);
     state.home.mgr = {
       staffCount: (users.users || []).length,
-      todayQty: (scanAll.records || []).reduce((s, r) => s + Number(r.qty || 0), 0),
-      monthWage: (paySummary.list || []).reduce((s, r) => s + Number(r.pieceWage || 0), 0)
+      todayQty: all.qty || 0,
+      monthWage: (pay.list || []).reduce((s, r) => s + Number(r.pieceWage || 0), 0)
     };
-    state.notif.recent = ((await api("GET", "/notifications").catch(() => ({ list: [] }))).list || []).slice(0, 5);
-  } else {
-    // 普通员工看自己的：本月预估工资
-    state.home.emp = { pay: await api("GET", `/payroll/mine?month=${month}`).catch(() => null) };
-  }
+    state.notif.recent = (notif.list || []).slice(0, 5);
+  } else state.home.emp = { pay: mine };   // 普通员工看自己的：本月预估工资
 };
 
 /* ---- 页面渲染 ---- */

@@ -158,6 +158,26 @@ async function call(method, path, token, body) {
   const scanAll = await call("GET", "/scan-all?date=2026-06-02", aT);
   ok(scanAll.status === 200 && scanAll.j.records.some(x => x.user_name === "李焕" && x.process_name === "锁边"), "管理员能看到全员扫菲记录（含姓名和工序名）");
   ok((await call("GET", "/scan-all?date=2026-06-02", wT)).status === 200, "打点记录页所有人都进得去(范围由后端按岗位收窄)");
+  // 首页「今日全员完成」只要总数：明细最多回 500 条，总数不能受这个上限影响
+  {
+    const now = Date.now();
+    for (let i = 0; i < 6; i++) {
+      await db.prepare("INSERT INTO jj_scan_records(id,user_id,process_id,date,qty,created_at) VALUES " + Array(100).fill("(?,?,'x','2031-01-01',2,?)").join(","))
+        .run(...Array.from({ length: 100 }, () => [uid(), huanId, now]).flat());
+    }
+    ok((await call("GET", "/scan-all?date=2031-01-01", aT)).j.records.length === 500, "打点明细最多回 500 条");
+    ok((await call("GET", "/scan-all?date=2031-01-01&sum=1", aT)).j.qty === 1200, "一天 600 条打点，总件数一件不少");
+    await db.prepare("INSERT INTO jj_scan_records(id,user_id,process_id,date,qty,created_at) VALUES (?,?,'x','2031-01-01',7,?)").run(uid(), adminId, now);
+    ok((await call("GET", "/scan-all?date=2031-01-01&sum=1", wT)).j.qty === 1200, "普通员工的总数只算自己的，看不到别人的件数");
+    ok((await call("GET", "/scan-all?date=2031-01-01&sum=1", aT)).j.qty === 1207, "管理员的总数是全员的");
+    await db.prepare("DELETE FROM jj_scan_records WHERE date='2031-01-01'").run();
+  }
+  // 前端先用本地缓存，全靠 sw.js 的版本号触发更新
+  const sw = await (await fetch(BASE.replace(/\/api$/, "") + "/sw.js")).text();
+  ok(/"jijian-[0-9a-f]{12}"/.test(sw) && !sw.includes("__VER__"), "sw.js 带上了按文件算的版本号");
+  for (const m of require("fs").readFileSync(require("path").join(__dirname, "..", "public", "index.html"), "utf8").matchAll(/src="(\/js\/[^"]+)"/g)) {
+    if (!sw.includes(`"${m[1]}"`)) ok(false, `${m[1]} 没写进 sw.js 的 SHELL，手机上会缓存不到`);
+  }
 
   // 图片上传
   const fd = new FormData();

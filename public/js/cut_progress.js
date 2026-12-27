@@ -3,14 +3,17 @@
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.cutprogress = async () => {
-  state.pg = await api("GET", `/cut-orders/${route.id}/progress`);
+  const id = route.id, d = await api("GET", `/cut-orders/${id}/progress`);
+  if (route.id === id) state.pg = d;
   state.pgKw = state.pgKw || "";
 };
 LOADERS.bundleprogress = async () => {
-  state.bp = await api("GET", "/bundles/" + route.id);
+  const id = route.id, d = await api("GET", "/bundles/" + id);
+  if (route.id === id) state.bp = d;
 };
 LOADERS.procprogress = async () => {
-  state.pr = await api("GET", `/cut-orders/${route.id}/process-progress`);
+  const id = route.id, d = await api("GET", `/cut-orders/${id}/process-progress`);
+  if (route.id === id) state.pr = d;
 };
 
 /* ---- 页面渲染 ---- */
@@ -112,8 +115,8 @@ function vProcProgress() {
             <div class="rn"><div class="rn-v num">${num(p.remaining)}</div><div class="rn-l">余数</div></div>
           </div>
         </div>
-        <div class="tbl-wrap"><table class="tbl">
-          <tr><th>颜色</th><th>尺寸</th><th>工序总数</th><th>完成</th><th>余数</th></tr>
+        <div class="tbl-wrap"><table class="tbl mx-tbl">
+          <tr><th>颜色</th><th>尺寸</th><th class="num">工序总数</th><th class="num">完成</th><th class="num">余数</th></tr>
           ${p.breakdown.map(x => `<tr><td>${esc(x.color)}</td><td>${esc(x.size)}</td>
             <td class="num">${num(x.total)}</td><td class="num">${num(x.done)}</td><td class="num">${num(x.remaining)}</td></tr>`).join("")}
         </table></div>

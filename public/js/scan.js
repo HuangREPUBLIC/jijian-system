@@ -3,20 +3,20 @@
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.scan = async () => {
-  const [p, s] = await Promise.all([api("GET", "/processes"), api("GET", "/styles")]);
-  state.processes = p.processes || []; state.styles = s.styles || [];
-  const sc = state.scan;
-  // 协助扫菲：名单只拉一次；没有「员工管理」查看权限的主管拉不到，页面上会说清楚
-  if (isProxyScan() && sc.staff === null) {
-    sc.staff = ((await api("GET", "/users").catch(() => null)) || { users: null }).users;
-  }
+  const sc = state.scan, proxy = isProxyScan(), seq = navSeq;
   // 「扫菲」永远是给自己打点：代人的 userId 只在协助扫菲这个页面上带
-  const proxyId = isProxyScan() ? sc.proxy : "";
+  const proxyId = proxy ? sc.proxy : "";
   const who = proxyId ? "&userId=" + encodeURIComponent(proxyId) : "";
-  const [rec, eff] = await Promise.all([
+  const [p, staff, rec, eff] = await Promise.all([
+    api("GET", "/processes"),
+    // 协助扫菲：名单只拉一次；没有「员工管理」查看权限的主管拉不到，页面上会说清楚
+    proxy && !sc.staff ? api("GET", "/users").catch(() => null) : null,
     api("GET", "/scan?date=" + sc.date + who).catch(() => ({ records: [] })),
-    proxyId ? Promise.resolve(null) : api("GET", "/efficiency/daily?date=" + sc.date).catch(() => null)
+    proxyId ? null : api("GET", "/efficiency/daily?date=" + sc.date).catch(() => null)
   ]);
+  if (seq !== navSeq) return;   // 「扫菲」和「协助扫菲」共用 sc.records，晚到的会把别人的件数算成自己的
+  state.processes = p.processes || [];
+  if (proxy && !sc.staff) sc.staff = (staff || {}).users;
   sc.records = rec.records || []; sc.eff = eff;
 };
 // 协助扫菲跟「扫菲」是两个页面（两个入口、两个标题），靠路由区分，不再靠 state 里的标记

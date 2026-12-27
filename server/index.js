@@ -1,5 +1,7 @@
 "use strict";
 const express = require("express");
+const crypto = require("crypto");
+const fs = require("fs");
 const path = require("path");
 const api = require("./routes");
 const { UPLOAD_DIR, init } = require("./db");
@@ -13,9 +15,20 @@ app.use("/uploads", express.static(UPLOAD_DIR, { maxAge: "7d" }));
 // 前端静态资源（PWA）
 const PUBLIC = path.join(__dirname, "..", "public");
 // Service Worker 和 manifest 不能被缓存，否则前端更新推不下去
-app.get(["/sw.js", "/manifest.webmanifest"], (req, res, next) => {
-  res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-  next();
+const NO_STORE = "no-cache, no-store, must-revalidate";
+app.get("/manifest.webmanifest", (req, res, next) => { res.setHeader("Cache-Control", NO_STORE); next(); });
+// 前端是「先用本地缓存」的，全靠 sw.js 的内容变化触发更新，所以版本号按文件改动自动算，不能靠人记得改
+const publicVersion = () => {
+  const h = crypto.createHash("sha1");
+  fs.readdirSync(PUBLIC, { recursive: true }).sort().forEach((f) => {
+    const p = path.join(PUBLIC, f);
+    if (fs.statSync(p).isFile()) h.update(f).update(fs.readFileSync(p));
+  });
+  return h.digest("hex").slice(0, 12);
+};
+app.get("/sw.js", (req, res) => {
+  res.setHeader("Cache-Control", NO_STORE);
+  res.type("application/javascript").send(fs.readFileSync(path.join(PUBLIC, "sw.js"), "utf8").replace("__VER__", publicVersion()));
 });
 app.use(express.static(PUBLIC));
 // 单页应用兜底：非 /api、非 /uploads 的路径都回 index.html

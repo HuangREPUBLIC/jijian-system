@@ -24,7 +24,8 @@ LOADERS.payflow = async () => {
   if (r.userId) q.set("userId", r.userId);
   if (r.status) q.set("status", r.status);
   if (r.kw.trim()) q.set("kw", r.kw.trim());
-  state.rep.detail = await api("GET", "/payroll/details?" + q.toString());
+  const seq = navSeq, d = await api("GET", "/payroll/details?" + q.toString());
+  if (seq === navSeq) state.rep.detail = d;   // 晚到的不要，不然会把上一个人的工资挂到这个人名下
 };
 
 /* ---- 页面渲染 ---- */
@@ -49,7 +50,7 @@ function vPayBed() {
       <input class="in" id="pb-style" value="${esc(r.styleKw)}" placeholder="请输入款名、款号"
         onchange="A.applyPbFilter()"></label>
     ${payRangeFieldsHtml("pb")}
-    <label class="field"><span>&nbsp;</span><div class="filter-acts">
+    <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
       <button class="btn mini" onclick="A.applyPbFilter()">搜索</button>
       <button class="btn ghost mini" onclick="A.resetPbFilter()">重置</button></div></label>
   </div></div></section>`;
@@ -104,7 +105,7 @@ function vPayDetail() {
       <input class="in" id="pe-kw" value="${esc(r.empKw)}" placeholder="请输入姓名、手机号"
         onchange="A.applyPeKw(this.value)"></label>
     ${payRangeFieldsHtml("pe")}
-    <label class="field"><span>&nbsp;</span><div class="filter-acts">
+    <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
       <button class="btn mini" onclick="A.applyPeKw()">搜索</button>
       <button class="btn ghost mini" onclick="A.resetPeFilter()">重置</button></div></label>
   </div></div></section>`;
@@ -124,7 +125,7 @@ function vPayDetail() {
   </div></section>
 
   <section class="group">
-    ${list.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl">
+    ${list.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl" data-card-cols="手机号,累计完成件数,无单价件数,薪资(元)">
       <thead><tr>${COLS.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
       <tbody>${list.map((x, i) => `<tr>
         <td class="num">${i + 1}</td>

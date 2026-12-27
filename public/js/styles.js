@@ -13,21 +13,24 @@ LOADERS.styles = async () => {
   backfillThumbs();
 };
 LOADERS.styleprocs = async () => {
+  const id = route.id, seq = navSeq;
   const [r, roleRes, w] = await Promise.all([
-    api("GET", `/styles/${route.id}/processes`),
+    api("GET", `/styles/${id}/processes`),
     api("GET", "/roles").catch(() => ({ roles: [] })),  // 普通员工没有管理权限，取不到岗位列表就留空，不阻塞页面
     getDailyWage()
   ]);
   state.dailyWage = w.value || 100;
   if (!state.styles) state.styles = (await api("GET", "/styles")).styles || [];
-  const style = state.styles.find((s) => s.id === route.id) || {};
+  // 等的时候已经切走了就别写：编辑款式也用 state.pe，晚到的 A 款工序会被存进 B 款
+  if (seq !== navSeq) return;
+  const style = state.styles.find((s) => s.id === id) || {};
   state.pe = {
-    styleId: route.id,
+    styleId: id,
     mode: (r.list[0] && r.list[0].price_mode) || "default",
     sizes: String(style.size || "").split(",").filter(Boolean),
     roles: roleRes.roles || [],
     items: r.list.map((x) => ({
-      name: x.name, unitPrice: x.unit_price, prices: x.prices || {},
+      name: x.name, unitPrice: x.unit_price, dailyQuota: x.daily_quota, prices: x.prices || {},
       showPrice: x.show_price !== false, visibleRoles: x.visible_roles || []
     }))
   };

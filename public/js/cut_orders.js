@@ -3,7 +3,8 @@
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.cutview = async () => {
-  state.cv = await api("GET", "/cut-orders/" + route.id);
+  const id = route.id, d = await api("GET", "/cut-orders/" + id);
+  if (route.id === id) state.cv = d;
 };
 // 裁床单列表 / 裁床查看 / 款式查看 共用 state.co 里的那套筛选（关键词 + 裁床日期区间），
 // 各页只拉自己要显示的那几份，别多打接口
@@ -76,7 +77,7 @@ function vCutView() {
     <section class="group">
       <div class="group-title">裁床汇总表</div>
       <div class="card"><div class="tbl-wrap matrix"><table class="tbl mx-tbl">
-        <tr><th class="mx-head">颜色/尺码</th><th>颜色合计</th>${sm.sizes.map(z => `<th>${esc(z)}</th>`).join("")}</tr>
+        <tr><th class="mx-head">颜色/尺码</th><th class="num">颜色合计</th>${sm.sizes.map(z => `<th class="num">${esc(z)}</th>`).join("")}</tr>
         ${sm.colors.map(c => `<tr><th class="mx-head">${esc(c)}</th>
           <td class="num">${num(sm.colorTotals[c] || 0)}</td>
           ${sm.sizes.map(z => `<td class="num">${num((sm.matrix[c] || {})[z] || 0)}</td>`).join("")}</tr>`).join("")}
@@ -90,7 +91,7 @@ function vCutView() {
       <div class="card"><div class="tbl-wrap matrix"><table class="tbl mx-tbl">
         <tr><th class="mx-head" rowspan="2">颜色/尺码</th>
           ${sm.sizes.map(z => `<th colspan="${maxPer * 2}">${esc(z)}</th>`).join("")}</tr>
-        <tr>${sm.sizes.map(() => Array.from({ length: maxPer }, () => `<th>扎号</th><th>数量</th>`).join("")).join("")}</tr>
+        <tr>${sm.sizes.map(() => Array.from({ length: maxPer }, () => `<th class="num">扎号</th><th class="num">数量</th>`).join("")).join("")}</tr>
         ${sm.colors.map(c => `<tr><th class="mx-head">${esc(c)}</th>
           ${sm.sizes.map(z => {
             const arr = byCell[c + "|" + z] || [];
@@ -127,7 +128,7 @@ function cutFilterHtml(ph) {
         ${d("co-from", co.from, "from")}<span class="dr-sep">~</span>${d("co-to", co.to, "to")}</div></label>
       <label class="field"><span>交货日期</span><div class="dr-pair">
         ${d("co-sfrom", co.shipFrom, "shipFrom")}<span class="dr-sep">~</span>${d("co-sto", co.shipTo, "shipTo")}</div></label>
-      <label class="field"><span>&nbsp;</span><div class="filter-acts">
+      <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
         <button class="btn mini" onclick="A.applyCoFilter()">搜索</button>
         <button class="btn ghost mini" onclick="A.resetCoFilter()">重置</button></div></label>
     </div></div></section>`;
@@ -208,7 +209,7 @@ function vCutOrders() {
         <input class="in" id="cf-doc" value="${esc(co.docKw)}" placeholder="床ID / 制单号 / 床次" onchange="A.setCutKw('docKw',this.value)"></label>
       <label class="field"><span>客户名称</span>
         <input class="in" id="cf-cust" value="${esc(co.customerKw)}" placeholder="请输入客户名称" onchange="A.setCutKw('customerKw',this.value)"></label>
-      <label class="field"><span>&nbsp;</span><div class="filter-acts">
+      <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
         <button class="btn mini" onclick="A.applyCutKw()">搜索</button>
         <button class="btn ghost mini" onclick="A.resetCutKw()">重置</button></div></label>
     </div></div></section>

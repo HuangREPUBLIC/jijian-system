@@ -34,6 +34,7 @@ const getDailyWage = () => api("GET", "/settings/daily-wage").catch(() => ({ val
 // 进页面前先拉这个页面要的接口、写进 state；各功能文件里用 LOADERS.<页面名> 登记
 const LOADERS = {};
 async function loadView(v) {
+  loadErr = "";
   const load = LOADERS[v];
   if (load) await load();
 }

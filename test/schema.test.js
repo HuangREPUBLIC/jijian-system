@@ -47,6 +47,9 @@ async function indexes(table) {
     .forEach(c => ok(sp[c] !== undefined, `jj_style_processes.${c} 已迁移`));
   ok(sp.process_id === "YES", "jj_style_processes.process_id 已改为可空");
 
+  ok((await cols("jj_join_applies")).password_hash !== undefined, "入职申请表已建（不能跟旧小程序的 jj_join_requests 重名）");
+  ok((await indexes("jj_scan_records")).includes("idx_jjscan_order"), "打点表有按裁床单聚合的索引");
+
   const sc = await cols("jj_scan_records");
   ["order_id","bundle_id","order_process_id","unit_price"]
     .forEach(c => ok(sc[c] !== undefined, `jj_scan_records.${c} 已迁移`));

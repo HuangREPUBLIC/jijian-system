@@ -181,7 +181,40 @@ function deskNotifOverlayHtml() {
       <button type="button" class="dbell-foot" onclick="go('notifs')">查看全部通知</button>
     </div>`;
 }
-function render() {
+/* 页面分成几块（侧边栏 / 标题栏 / 底栏 / 正文），每块记住上次的 HTML：没变就留着原来的节点。
+ * 以前每次换页整页拆掉重建两遍，图片重新解码、侧边栏滚动位置归零，看着就是「闪一下」。 */
+let shellParts = {};
+function patchApp(app, parts) {
+  const next = {};
+  parts.filter(([, html]) => html).forEach(([key, html, force]) => {
+    const old = shellParts[key];
+    if (old && !force && old.html === html && old.el.parentNode === app) { next[key] = old; return; }
+    const t = document.createElement("template");
+    t.innerHTML = html.trim();
+    next[key] = { html, el: t.content.firstElementChild };
+  });
+  const els = Object.values(next).map((p) => p.el);
+  [...app.childNodes].forEach((n) => { if (els.indexOf(n) < 0) n.remove(); });
+  els.forEach((el, i) => { if (app.childNodes[i] !== el) app.insertBefore(el, app.childNodes[i] || null); });
+  const fresh = !shellParts.main || shellParts.main.el !== next.main.el;
+  shellParts = next;
+  return fresh ? next.main.el : null;
+}
+/* 换页动画：go() 设好方向（fwd 往下钻 / back 返回 / fade 平级），第一次渲染就开始播。
+ * 数据回来后正文会再换一次，新节点从已经播到的地方接着播，不会断在半截或重播一遍。 */
+let pageAnim = null;
+function playPageAnim(main) {
+  if (pageAnim && pageAnim.t && performance.now() - pageAnim.t > 180) pageAnim = null;   // 180 = CSS 里 pageIn 的时长
+  if (!pageAnim) return;
+  if (!pageAnim.t) pageAnim.t = performance.now();
+  const past = performance.now() - pageAnim.t;
+  main.classList.add("enter", "enter-" + pageAnim.dir);
+  main.style.animationDelay = -past + "ms";
+}
+
+// opt.keep：正文跟上次一模一样就不动它（换页后数据没变时用，正在点的按钮、正在填的框都不受影响）。
+// 别的地方调 render() 一律重画正文：有些操作失败后要靠重画把勾选框之类的恢复原样
+function render(opt) {
   const app = $("app");
   if (showWelcome) { app.innerHTML = vWelcome(); return; }
   if (!me() && state.token && bootError) {
@@ -202,20 +235,33 @@ function render() {
     notifs: vNotifs, cutorders: vCutOrders, cutform: vCutForm, cutview: vCutView, cutprogress: vCutProgress, cutprint: vCutPrint,
     bundleprogress: vBundleProgress, procprogress: vProcProgress
   };
-  app.innerHTML = `
-    ${sidebarHtml()}
-    ${route.v === "home" ? `<div class="home-brand"><div class="co">${esc(COMPANY_NAME)}</div><div class="app">${esc(APP_NAME)}</div></div>` : ""}
-    ${meta.chain && meta.chain.length ? `<nav class="dbreadcrumb">${meta.chain.map((c) =>
+  let body = (views[route.v] || vHome)();
+  // 没拉到数据的页面别一直停在骨架屏上，说清楚原因、给个重试
+  if (loadErr && body.indexOf('class="sk-row"') >= 0) {
+    body = emptyHtml(loadErr, "refresh", `<button class="btn" onclick="go(route.v,route.id)">重试</button>`);
+  }
+  const wasSk = !!shellParts.main && shellParts.main.html.indexOf('class="sk-row"') >= 0;
+  const main = patchApp(app, [
+    ["side", sidebarHtml()],
+    ["brand", route.v === "home" ? `<div class="home-brand"><div class="co">${esc(COMPANY_NAME)}</div><div class="app">${esc(APP_NAME)}</div></div>` : ""],
+    ["crumb", `<nav class="dbreadcrumb">${meta.chain.map((c) =>
       (c.v ? `<button class="dbc-link" onclick="go('${c.v}')">${esc(c.label)}</button>`
         : `<span class="dbc-group">${esc(c.label)}</span>`) + `<span class="dbc-sep">\u203a</span>`).join("")
-      }<span class="dbc-current">${esc(meta.title)}</span></nav>` : ""}
-    <header class="navbar"><div class="navbar-in">
+      }<span class="dbc-current">${esc(meta.title)}</span></nav>`],   // 首页也要有这一行，不然进出首页标题栏会上下跳
+    ["nav", `<header class="navbar"><div class="navbar-in">
       <div class="nav-slot mobile-only">${meta.left || ""}</div>
       <h1 class="nav-title">${esc(meta.title)}</h1>
       <div class="nav-slot right">${deskBellBtnHtml()}</div>
-    </div>${deskNotifOverlayHtml()}</header>
-    ${tabbarHtml()}
-    <main class="page" data-view="${route.v}">${subnavHtml()}${(views[route.v] || vHome)()}</main>`;
+    </div>${deskNotifOverlayHtml()}</header>`],
+    ["tabs", tabbarHtml()],
+    ["main", `<main class="page" data-view="${route.v}">${subnavHtml()}${body}</main>`, !(opt && opt.keep)]
+  ]);
+  if (!main) { syncOverlayHistory(); return; }   // 正文原封没动，下面这些贴标签的活上次已经干过了
+  if (wasSk && !(pageAnim && performance.now() - pageAnim.t < 180) && body.indexOf('class="sk-row"') < 0) pageAnim = { dir: "fade", t: 0 };   // 骨架屏换成真内容时淡入
+  playPageAnim(main);
+  // 二级页切换条横着滚：选中的那个滚进来，不然点了后面几个，条又弹回最左边
+  const on = main.querySelector(".subnav-i.on");
+  if (on) on.parentNode.scrollLeft = on.offsetLeft - (on.parentNode.clientWidth - on.offsetWidth) / 2;
   labelTableCells();
   foldFilters();
   syncOverlayHistory();
@@ -264,22 +310,27 @@ function labelTableCells() {
           && !td.classList.contains("co-thumb") && !td.classList.contains("pay-ops")
           && td.textContent.trim() && td.textContent.trim() !== "—");
       }
-      let shown = 0, col = 0;
+      let shown = 0, col = 0, hi = 0;
       cells.forEach((td, i) => {
-        const l = heads[i] || "";
+        // 按列数对表头：前面有跨列的格子时，第几个格子 ≠ 第几列（产量统计展开的工序行就跨了两列）
+        const l = (heads[hi] || "").replace("(元)", "");   // 值自带 ¥，窄屏省下这几个字给金额
+        const full = heads[hi] || "";
+        hi += td.colSpan || 1;
         td.setAttribute("data-l", l);
         if (td.classList.contains("pay-ops") || td.classList.contains("co-thumb")) return;
         if (i === ti) { td.classList.add("td-title"); return; }
         const txt = td.textContent.trim();
         // 没有文字不等于没内容：开关、勾选框这类纯控件的格子藏起来就点不到了（配置信息那一页的开关）
         const ctl = td.querySelector("button,input,select,a");
+        // 没列名的控件（勾选框、展开箭头）摆到标题那行最右边，不占键值的位置
+        if (!l && ctl) { td.classList.add("td-ctl"); return; }
         if ((!txt && !ctl) || txt === "—" || l === "序号") { td.classList.add("td-off"); return; }
-        if (SKIP[l] || (want.length && want.indexOf(l) < 0)) { td.classList.add("td-off"); return; }
+        if (SKIP[l] || (want.length && want.indexOf(full) < 0)) { td.classList.add("td-off"); return; }
         // 手机上一张卡最多 5 项，再多就没人看了
         if (++shown > 5) { td.classList.add("td-off"); return; }
         // 整段话和"几月几日几点"这类长值半行放不下，让它们独占一整行
-        if (td.classList.contains("op-what") || td.classList.contains("flag-desc") || /时间$/.test(l)) {
-          td.classList.add("td-wide"); return;
+        if (td.classList.contains("op-what") || td.classList.contains("flag-desc") || /(时间|日期)$/.test(l)) {
+          td.classList.add("td-wide"); col += col % 2; return;   // 独占一行后，下一格从左列重新排
         }
         // 其余的两列排，落在右边那列的靠右对齐，取值才会在卡片右边界上排成一条线
         if (++col % 2 === 0) td.classList.add("td-r");

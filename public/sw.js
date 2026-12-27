@@ -1,5 +1,5 @@
-// 改了前端就把版本号 +1，旧缓存会被丢弃
-const CACHE = "jijian-v44";
+// 版本号由服务端按前端文件的改动自动填（server/index.js），不用手动改版本号
+const CACHE = "jijian-__VER__";
 const SHELL = [
   "/", "/index.html", "/styles.css", "/js/util.js", "/js/brand.js", "/js/state.js", "/js/api.js",
   "/js/ui.js", "/js/parts.js", "/js/photos.js", "/js/viewer.js", "/js/router.js", "/js/shell.js",
@@ -11,7 +11,7 @@ const SHELL = [
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: "no-cache" })))).then(() => self.skipWaiting()));
 });
 self.addEventListener("activate", (e) => {
   e.waitUntil(caches.keys().then((keys) =>
@@ -23,13 +23,10 @@ self.addEventListener("fetch", (e) => {
   // 只处理本站的 GET；API、上传一律走网络，不缓存
   if (req.method !== "GET" || url.origin !== location.origin ||
       url.pathname.startsWith("/api") || url.pathname.startsWith("/uploads")) return;
-  // 静态资源：优先网络（拿到最新），失败（离线）再用缓存
-  e.respondWith(
-    fetch(req).then((res) => {
-      if (res && res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(req, copy)); }
-      return res;
-    }).catch(() => caches.match(req).then((hit) => hit || caches.match("/index.html")))
-  );
+  // 先用手机里存好的：打开 App 不用等网络。发了新版本，sw.js 内容会变，浏览器在后台装好整套新文件后提示刷新
+  // （见 pwa.js）；同一套缓存里的文件一定是同一个版本，不会新旧混着跑
+  const key = req.mode === "navigate" ? "/index.html" : req;
+  e.respondWith(caches.open(CACHE).then((c) => c.match(key)).then((hit) => hit || fetch(req)));
 });
 
 /* ---------- 系统推送：tag 相同的通知互相覆盖，同一张单只留最新一条 ---------- */
