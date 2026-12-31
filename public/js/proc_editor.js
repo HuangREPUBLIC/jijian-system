@@ -6,7 +6,7 @@
 // 接口给的款式工序 → 工序编辑器条目。id 要一路带着，保存时后端靠它认出改了名的是同一道
 const procToPe = (x) => ({
   id: x.id, name: x.name, unitPrice: x.unit_price, dailyQuota: x.daily_quota,
-  prices: x.prices || {}, showPrice: x.show_price !== false, visibleRoles: x.visible_roles || []
+  prices: x.prices || {}, showPrice: x.show_price !== false, visibleRoles: x.visible_roles || [], scanned: !!x.scanned
 });
 // 模板里存的工序条目 → 工序编辑器条目
 const tplItemsToPe = items => items.map((it) => ({
@@ -39,39 +39,26 @@ function procEditorHtml() {
   const cols = mode === "size" ? sizes : mode === "role" ? pe.roles.map((r) => r.k) : [];
   // 同一张表两处用：编模板看 tpl.edit，编某个款式的工序看 style.process；没权限就把输入框换成文字
   const ed = state.tplEditing ? can("tpl.edit") : can("style.process");
-  return `<section class="group"><div class="sum-bar">
-      <div class="sum-item"><div class="sum-num num">${priceText(priceSum(pe.items))}</div><div class="sum-label">默认工价合计</div></div>
-      <div class="sum-item"><div class="sum-num num">${pe.items.length}</div><div class="sum-label">工序数量合计</div></div>
-    </div></section>
-
-  <section class="group"><div class="card">
-    <div class="field row"><span>日工资基数</span>
-      <input class="in tiny num" id="pe-wage" type="number" inputmode="decimal" step="any"
-        value="${esc(dailyWage())}" ${can("tpl.edit") ? "" : "disabled"} onchange="A.saveDailyWage(this.value)">
-      <span>元/天</span>
-      ${can("tpl.edit") ? "" : `<span class="row-sub">没有改工序模板的权限</span>`}</div>
-    <div class="row-sub" style="padding:0 12px 10px">工价 = 日工资基数 ÷ 日定额。改这个数会影响之后所有按日定额自动算出来的工价，已经填好的工价不动。</div>
-  </div></section>
-
-  <section class="group">
-    ${ed ? `<div class="btn-row" style="padding-left:0;padding-right:0;justify-content:flex-end">
-      <button class="btn ghost mini" onclick="A.pePickTemplate()">选择模板</button>
-      <button class="btn ghost mini" onclick="A.peSaveTemplate()">保存模板</button>
-    </div>` : ""}
-    <div class="card">
-      <div class="field"><span>价格模式</span>
-        ${ed ? `<div class="seg">${PRICE_MODES.map(([k, t]) =>
-          `<button class="${mode === k ? "on" : ""}" onclick="A.peSetMode('${k}')">${t}</button>`).join("")}</div>
-        <div class="row-sub">如果设置了多单价，请先删除多单价再改变单价模式</div>`
+  return `<section class="group"><div class="card">
+    <div class="pe-bar">
+      <div class="pe-bar-i"><span>价格模式</span>
+        ${ed ? `<div class="seg" title="设置了多单价时，要先删掉多单价才能换模式">${PRICE_MODES.map(([k, t]) =>
+          `<button class="${mode === k ? "on" : ""}" onclick="A.peSetMode('${k}')">${t}</button>`).join("")}</div>`
         : `<span class="tag role">${esc((PRICE_MODES.find(([k]) => k === mode) || [, mode])[1])}</span>`}</div>
+      <label class="pe-bar-i"><span>日工资基数</span>
+        <input class="in tiny num" id="pe-wage" type="number" inputmode="decimal" step="any" title="${can("tpl.edit") ? "全厂共用，改了只影响之后按日定额算的工价" : "没有改工序模板的权限"}"
+          value="${esc(dailyWage())}" ${can("tpl.edit") ? "" : "disabled"} onchange="A.saveDailyWage(this.value)"><span>元/天</span></label>
+      ${ed ? `<div class="pe-bar-acts"><button class="btn ghost mini" onclick="A.pePickTemplate()">选择模板</button>
+        <button class="btn ghost mini" onclick="A.peSaveTemplate()">保存模板</button></div>` : ""}
     </div>
-
-    <div class="card"><div class="tbl-wrap"><table class="tbl pe-tbl">
+    <div class="tbl-wrap"><table class="tbl pe-tbl">
       <tr class="pe-head">${ed ? "<th>操作</th>" : ""}<th>序号</th><th>工序名称</th><th>工价价格(元)</th><th>日定额<span class="th-note">件/天</span></th>
         ${cols.map((c) => `<th>${esc(mode === "role" ? peRoleLabel(c) : c)}</th>`).join("")}
         <th>显示价格</th><th>可见岗位</th></tr>
       ${pe.items.length ? pe.items.map((it, i) => `<tr class="pe-row">
-        ${ed ? `<td class="pe-c-del"><button class="act-btn danger" onclick="A.peDel(${i})" aria-label="删除第 ${i + 1} 道工序">删除</button></td>` : ""}
+        ${ed ? `<td class="pe-c-del">${it.scanned
+          ? `<span class="row-sub" title="已经有人扫过菲，不能删除">已扫菲</span>`
+          : `<button class="act-btn danger" onclick="A.peDel(${i})" aria-label="删除第 ${i + 1} 道工序">删除</button>`}</td>` : ""}
         <td class="pe-c-seq num" data-label="序号">${i + 1}</td>
         <td class="pe-c-name" data-label="工序名称">${ed
         ? `<input class="in" value="${esc(it.name)}" placeholder="工序名称" onchange="A.peSetName(${i},this.value)">`
@@ -102,12 +89,10 @@ function procEditorHtml() {
           it.visibleRoles && it.visibleRoles.length ? esc(it.visibleRoles.map(peRoleLabel).join("、")) : "所有岗位可见"}</button>`
         : esc(it.visibleRoles && it.visibleRoles.length ? it.visibleRoles.map(peRoleLabel).join("、") : "所有岗位可见")}</td>
       </tr>`).join("") : `<tr class="pe-empty"><td colspan="${(ed ? 6 : 5) + cols.length + 2}">${emptyHtml(ed ? "还没有工序，点下面「新增工序」直接打字添加" : "这个款式还没有工序", "processes")}</td></tr>`}
-    </table></div></div>
-
-    ${ed ? `<div class="pe-hint">填了日定额会自动按「工价 = ${dailyWage()} 元 ÷ 日定额」算出工价；
-      个别工序不按这个口径定价的，直接改工价那一栏覆盖即可。</div>
-    <div class="btn-row" style="padding-left:0;padding-right:0">
-      <button class="btn block" onclick="A.peAdd()">＋ 新增工序</button></div>` : ""}
+    </table></div>
+    <div class="pe-foot">${ed ? `<button class="btn ghost mini" onclick="A.peAdd()">＋ 新增工序</button>` : ""}
+      <span class="pe-total">共 <b class="num">${pe.items.length}</b> 道工序，默认工价合计 <b class="num">${priceText(priceSum(pe.items))}</b> 元</span></div></div>
+    ${ed ? `<div class="pe-hint">填了日定额会按「${dailyWage()} 元 ÷ 日定额」自动算工价，也可以直接改工价。日工资基数是全厂共用的，改了不影响已经填好的工价。</div>` : ""}
   </section>`;
 }
 
@@ -208,8 +193,15 @@ Object.assign(A, {
   peApplyTemplate(id) {
     const t = (state.pe.templates || []).find((x) => x.id === id);
     if (!t) return;
-    state.pe.items = tplItemsToPe(t.items);
-    A.modalCancel(); render(); toast("已套用模板");
+    // 扫过菲的工序不能丢：模板里有同名的就接着用（按模板改价），没有的留在前面
+    const keep = state.pe.items.filter((x) => x.scanned), items = tplItemsToPe(t.items);
+    const lost = keep.filter((k) => {
+      const same = items.find((x) => !x.id && x.name === k.name);
+      if (same) Object.assign(same, { id: k.id, scanned: true });
+      return !same;
+    });
+    state.pe.items = lost.concat(items);
+    A.modalCancel(); render(); toast(lost.length ? `已套用模板，有 ${lost.length} 道扫过菲的工序保留着` : "已套用模板");
   },
   async peDelTemplate(id) {
     await run(() => api("DELETE", "/process-templates/" + id), "已删除");

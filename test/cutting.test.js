@@ -40,8 +40,9 @@ async function call(method, p, token, body) {
   const body = {
     styleId, bedNo: 2, docNo: "2897", cutDate: "2026-09-09", shipDate: "2026-09-10",
     companyName: "惠民县惠锦服装制衣有限公司",
-    colors: ["223暗蓝", "331浅蓝条"], sizes: ["S"], startNo: 1, multiple: true,
-    cells: { "223暗蓝|S": { input: 52, bundles: 2 }, "331浅蓝条|S": { input: 26, bundles: 2 } }
+    // 同一个颜色铺两层：两行 223暗蓝、两行 331浅蓝条，一行一层
+    rows: [{ color: "223暗蓝" }, { color: "331浅蓝条" }, { color: "223暗蓝" }, { color: "331浅蓝条" }], cols: ["S"],
+    cells: [[{ qty: 52 }], [{ qty: 26 }], [{ qty: 52 }], [{ qty: 26 }]]
   };
   const created = await call("POST", "/cut-orders", aT, body);
   ok(created.status === 200, "管理员能创建裁床单");
@@ -68,13 +69,81 @@ async function call(method, p, token, body) {
   ok((await call("DELETE", `/cut-orders/${orderId}`, wT)).status === 403, "计件工不能删裁床单");
   ok((await call("GET", "/cut-orders", wT)).status === 200, "计件工可以查看裁床单列表");
 
-  // —— 复制：扎复制一份、菲票号重新取、床次不同 ——
-  const copied = await call("POST", `/cut-orders/${orderId}/copy`, aT, { bedNo: 3 });
-  ok(copied.status === 200 && copied.j.order.bed_no === 3, "复制成新床次");
-  const copyDetail = await call("GET", `/cut-orders/${copied.j.order.id}`, aT);
-  ok(copyDetail.j.bundles.length === 4, "复制单的扎数一致");
-  const oldTickets = new Set(bs.map(b => b.ticket_no));
-  ok(copyDetail.j.bundles.every(b => !oldTickets.has(b.ticket_no)), "复制单的菲票号是新号");
+  // —— 层号、默认床次 ——
+  ok(bs.map((b) => b.vat_no).join(",") === "1,2,3,4", "层号就是第几行");
+  ok((await call("GET", "/cut-orders/next-bed?styleId=" + styleId, aT)).j.bedNo === 3, "默认床次 = 最大床次 + 1");
+  ok((await call("POST", "/cut-orders", aT, { styleId, bedNo: 50, cutDate: "2026-09-09", colors: ["A"], sizes: ["S"], cells: {} })).status === 400, "旧页面的格式直接拒，不当成空表");
+  ok((await call("POST", "/cut-orders", aT, Object.assign({}, body, { bedNo: 50, cells: [[{ qty: 1.5 }]] }))).status === 400, "件数不是整数不收");
+  const copied = await call("POST", "/cut-orders", aT, Object.assign({}, body, { bedNo: 3 }));
+  ok(copied.status === 200, "换个床次能再建一张");
+
+  // —— 改整张裁床表：没动的扎保留票号和打点 ——
+  {
+    const mk = await call("POST", "/cut-orders", aT, { styleId, bedNo: 70, cutDate: "2026-09-09", potNo: "G9",
+      rows: [{ color: "红" }, { color: "蓝" }], cols: ["S", "S"], cells: [[{ qty: 10 }, { qty: 10 }], [{ qty: 20 }, null]] });
+    const id = mk.j.order.id, get = async () => (await call("GET", "/cut-orders/" + id, aT)).j;
+    // 前端打开修改页时就是这么把 grid 变成表单的
+    const form = (d) => ({ rev: d.rev, rows: d.grid.rows.map((r, i) => ({ color: r.color, vatNo: r.vatNo || (d.grid.legacy ? "" : String(i + 1)) })),
+      cols: d.grid.cols, startNo: d.grid.startNo, cells: d.grid.cells.map((r) => r.map((x) => x && { id: x.id, qty: x.qty })) });
+    let d = await get();
+    ok(d.order.pot_no === "G9" && d.order.grid === undefined, "锅号存得住，行列只从 grid 字段给");
+    ok(d.bundles.map((b) => b.bundle_no).join(",") === "1,2,3", "扎号 1,2,3");
+    const scan = await call("POST", "/scan", aT, { ticketNo: d.bundles[0].ticket_no, orderProcessId: d.processes[0].id, qty: 6 });
+    ok(scan.status === 200, "第 1 扎打了 6 件");
+    const patch = (f) => call("PATCH", "/cut-orders/" + id, aT, f), tick = (x) => Object.fromEntries(x.bundles.map((b) => [b.bundle_no, b.ticket_no]));
+    const before = tick(d);
+
+    d = await get();
+    ok(d.bundles[0].scanned === true && d.bundles[1].scanned === false, "详情带出哪几扎打过点");
+    let f = form(d);
+    ok((await patch(f)).j.tickets.reprint === 0, "原样保存什么都不变");
+    // 中间插一行：老扎的号、层号都不许动，新扎接着往后编
+    f = form(await get());
+    f.rows.splice(1, 0, { color: "绿", vatNo: "3" }); f.cells.splice(1, 0, [{ qty: 5 }, null]);
+    const r1 = await patch(f); d = await get();
+    ok(r1.status === 200 && r1.j.tickets.added === 1 && r1.j.tickets.reprint === 0, "插一行只新增 1 扎，老票不用重打");
+    ok([1, 2, 3].every((n) => tick(d)[n] === before[n]) && d.bundles[3].bundle_no === 4 && d.bundles[3].vat_no === "3", "老扎号和菲票号没变，新扎是 4 号");
+    ok(d.order.total_bundles === 4 && d.order.total_qty === 45, "总扎数、总件数跟着更新");
+    ok(d.grid.cells[1][0].color === "绿" && d.grid.cells[2][0].color === "蓝", "再打开时行的位置还原得回来");
+
+    // 打过点的扎：不能删、不能改色、不能低于已完成；都拒了以后数据原样
+    const at = (d2) => { const g2 = form(d2); return [g2, g2.cells[0][0]]; };
+    let [g1, x1] = at(d); x1.qty = 5;
+    ok((await patch(g1)).status === 400, "件数低于已完成被拒");
+    [g1] = at(d); g1.cells[0][0] = null;
+    ok(String((await patch(g1)).j.error).includes("已经打过点"), "打过点的扎不能删");
+    [g1] = at(d); g1.rows[0].color = "黑";
+    ok((await patch(Object.assign(g1, { docNo: "不该存上" }))).status === 400, "打过点的扎不能改颜色");
+    ok((await get()).rev === d.rev && (await get()).order.doc_no === null, "被拒之后单头和裁床表都没动");
+
+    // 两扎对调扎号、删一扎
+    f = form(d); f.cells[0][1].no = 2; f.cells[2][0].no = 3; f.cells[1][0] = null;
+    ok((await patch(f)).status === 200, "对调扎号、删没打过点的扎");
+    d = await get();
+    ok(tick(d)[2] === before[3] && tick(d)[3] === before[2] && d.bundles.length === 3, "对调后菲票号跟着各自的扎走");
+    ok((await patch(f)).status === 409, "拿旧页面再保存会被拦，不会把别人改的盖掉");
+    ok((await patch({ bedNo: 2 })).status === 400, "床次改成已有的会被拒");
+    ok((await patch({ bedNo: 71 })).j.order.bed_no === 71, "床次能改");
+
+    // 老单：没有行列、没有层号，改完也不能凭空补出层号（票上印的一直是扎号）
+    await db.prepare("UPDATE jj_cut_orders SET grid=NULL WHERE id=?").run(id);
+    await db.prepare("UPDATE jj_cut_bundles SET row_no=NULL, col_no=NULL, vat_no=NULL WHERE order_id=?").run(id);
+    d = await get();
+    ok(d.grid.legacy === true && d.grid.cells.flat().filter(Boolean).length === 3, "老单也能还原成裁床表");
+    f = form(d); f.docNo = "老单";
+    ok((await patch(f)).j.tickets.reprint === 0, "老单原样保存不用重打票");
+    d = await get();
+    ok(d.grid.legacy === true && d.bundles.every((b) => b.vat_no === null), "老单存过之后层号还是空的");
+    await db.prepare("UPDATE jj_cut_bundles SET vat_no='A1' WHERE order_id=? AND bundle_no=1").run(id);
+    f = form(await get()); f.docNo = "带缸号的老单";
+    ok((await patch(f)).j.tickets.reprint === 0 && (await get()).bundles[0].vat_no === "A1", "老单给单扎填过的缸号，改单头不会冲掉");
+
+    // 两个人同时开着同一张单：后保存的不能把先保存的单头盖回旧的
+    const old = form(await get());
+    ok((await patch({ docNo: "甲改的" })).status === 200, "甲先改了制单号");
+    const late = await patch(Object.assign(old, { docNo: "带缸号的老单", bedNote: "乙的备注" }));
+    ok(late.status === 409 && late.j.stale === true && (await get()).order.doc_no === "甲改的", "乙拿旧页面保存被拦，甲改的还在");
+  }
 
   // —— 列表 + 搜索 ——
   const list = await call("GET", "/cut-orders?kw=FC3390", aT);
@@ -174,9 +243,8 @@ async function call(method, p, token, body) {
   // —— 重号阻断：自定义扎号与自动编号撞号，路由层必须拦截 ——
   const dupNoBody = {
     styleId, bedNo: 10, docNo: "dup-1", cutDate: "2026-09-09",
-    colors: ["A", "B"], sizes: ["S"], startNo: 1, multiple: true,
-    customNos: { "A|S": [1] },
-    cells: { "A|S": { input: 10, bundles: 1 }, "B|S": { input: 20, bundles: 1 } }
+    rows: [{ color: "A" }, { color: "B" }], cols: ["S"],
+    cells: [[{ qty: 10, no: 2 }], [{ qty: 20 }]]
   };
   const dupNoRes = await call("POST", "/cut-orders", aT, dupNoBody);
   ok(dupNoRes.status === 400, "自定义/自动扎号撞号时返回400");
@@ -192,8 +260,7 @@ async function call(method, p, token, body) {
   // —— 同步工序：只影响被选中的裁床单 ——
   // 用 sid2 建两张单，改款式工序后只同步其中一张
   const mk = async (bedNo) => (await call("POST", "/cut-orders", aT, {
-    styleId: sid2, bedNo, cutDate: "2026-09-09", colors: ["A"], sizes: ["S"],
-    startNo: 1, multiple: true, cells: { "A|S": { input: 10, bundles: 1 } }
+    styleId: sid2, bedNo, cutDate: "2026-09-09", rows: [{ color: "A" }], cols: ["S"], cells: [[{ qty: 10 }]]
   })).j.order.id;
   const o1 = await mk(11), o2 = await mk(12);
 
@@ -228,8 +295,7 @@ async function call(method, p, token, body) {
     ]
   });
   const so = (await call("POST", "/cut-orders", aT, {
-    styleId: sid2, bedNo: 21, cutDate: "2026-09-09", colors: ["A"], sizes: ["S"],
-    startNo: 1, multiple: true, cells: { "A|S": { input: 10, bundles: 1 } }
+    styleId: sid2, bedNo: 21, cutDate: "2026-09-09", rows: [{ color: "A" }], cols: ["S"], cells: [[{ qty: 10 }]]
   })).j.order.id;
   const sd = await call("GET", `/cut-orders/${so}`, aT);
   const bundle1 = sd.j.bundles[0], procCut = sd.j.processes[0], procIron = sd.j.processes[1];
@@ -274,15 +340,6 @@ async function call(method, p, token, body) {
   ok(prog.j.bundles[0].finished_procs === 1, "两道工序只整扎做完一道");
   ok(prog.j.work_percent === 70, "整单工序件数进度同口径");
 
-  const pp = await call("GET", `/cut-orders/${so}/process-progress`, aT);
-  ok(pp.j.processes.length === 2, "工序进展列出两道工序");
-  ok(pp.j.processes[0].total === 10 && pp.j.processes[0].done === 10 && pp.j.processes[0].remaining === 0, "剪线 10/10");
-  ok(pp.j.processes[1].done === 4 && pp.j.processes[1].remaining === 6, "烫工 4/10");
-  ok(pp.j.processes[1].breakdown[0].color === "A" && pp.j.processes[1].breakdown[0].size === "S", "工序进展带颜色/尺码分解");
-
-  const bd = await call("GET", `/bundles/${bundle1.id}`, aT);
-  ok(bd.j.processes.length === 2 && bd.j.processes[1].remaining === 6, "生产进度详情：每道工序剩余件数");
-
   // —— 打点记录：范围按岗位分，扫扎记录必须查得出来（工序名要 LEFT JOIN 取） ——
   const slogA = await call("GET", "/scan-all?date=2026-09-09", aT);
   ok(slogA.status === 200 && slogA.j.scope === "all", "管理员看打点记录 = 全员范围");
@@ -313,9 +370,28 @@ async function call(method, p, token, body) {
   ok(okPatch.status === 200 && okPatch.j.bundle.qty === 12 && okPatch.j.bundle.vat_no === "G9", "改裁床件数与缸号");
   ok((await call("PATCH", `/bundles/${bundle1.id}`, wT, { qty: 11 })).status === 403, "计件工不能改裁床件数");
 
+  // —— 改菲：烫工 4/12，改成 6；不能超过这一扎，已结算的不能改 ——
+  const progNow = async (t) => (await call("GET", `/cut-orders/${so}/progress`, t)).j.bundles[0];
+  const ironing = (await progNow(aT)).scans.find((s) => s.qty === 4);
+  ok(ironing && ironing.name && ironing.price !== undefined && ironing.settled === false, "进度里带出每道工序是谁扫的、扫了多少");
+  const fix = (t, qty, note) => call("PATCH", "/scan/" + ironing.id, t, { qty, note });
+  ok((await fix(wT, 5)).status === 403, "计件工不能改菲");
+  ok((await fix(aT, 13)).status === 400 && (await fix(aT, 0)).status === 400 && (await fix(aT, 1.5)).status === 400, "改菲不能超过裁床件数，也不能是 0 或小数");
+  ok((await fix(aT, 6, "数错了")).status === 200 && (await progNow(aT)).done === 6 && (await progNow(aT)).scans.find((s) => s.id === ironing.id).note === "数错了",
+    "改菲后进度跟着变，备注存下来");
+  ok((await call("GET", "/operations?scene=scan&kw=" + encodeURIComponent("改菲"), aT)).j.logs.some((l) => l.action.includes("4 → 6 件（数错了）")), "改菲记进操作记录");
+  await db.prepare("UPDATE jj_scan_records SET settle_id='测试' WHERE id=?").run(ironing.id);
+  ok((await fix(aT, 7)).status === 400 && (await progNow(aT)).done === 6, "已结算的扫菲不能改");
+  await db.prepare("UPDATE jj_scan_records SET settle_id=NULL WHERE id=?").run(ironing.id);
+  const soStyle = (await call("GET", "/cut-orders/" + so, aT)).j.order.style_id;
+  const sprog = (await call("GET", "/production/style-progress/" + soStyle, aT)).j;
+  ok(sprog.cells.reduce((n, c) => n + c.done, 0) >= 6 && sprog.cells.every((c) => c.done <= c.qty), "款式进度按颜色尺码合计裁货数和已完成数");
+
   // —— 生产管理概览 ——
   const ov = await call("GET", "/production/overview?range=month", aT);
   ok(ov.status === 200 && typeof ov.j.completed === "number" && typeof ov.j.inProduction === "number", "生产概览返回已完成/生产中件数");
+  const all = (await call("GET", "/cut-orders?summary=1&limit=1", aT)).j;
+  ok(ov.j.inProduction === all.sumQty - all.sumDone, "生产中件数 = 裁床总件数 − 已完成件数，做完一部分的单只算剩下的");
   const ovRange = await call("GET", "/production/overview?range=today&from=2026-09-01&to=2026-09-30", aT);
   ok(ovRange.status === 200 && ovRange.j.from === "2026-09-01" && ovRange.j.to === "2026-09-30",
     "生产概览给了起止日期就按自定义区间算，不再看 range");
@@ -344,8 +420,7 @@ async function call(method, p, token, body) {
     items: [{ name: "分岗工序", priceMode: "role", unitPrice: 1, prices: { worker: 8 }, showPrice: true }]
   });
   const so3 = (await call("POST", "/cut-orders", aT, {
-    styleId: sid3, bedNo: 31, cutDate: "2026-09-09", colors: ["A"], sizes: ["S"],
-    startNo: 1, multiple: true, cells: { "A|S": { input: 5, bundles: 1 } }
+    styleId: sid3, bedNo: 31, cutDate: "2026-09-09", rows: [{ color: "A" }], cols: ["S"], cells: [[{ qty: 5 }]]
   })).j.order.id;
   const sd3 = await call("GET", `/cut-orders/${so3}`, aT);
   const bundle3 = sd3.j.bundles[0], procRole = sd3.j.processes[0];
@@ -491,6 +566,10 @@ async function call(method, p, token, body) {
 
   const byOrderFilter = await call("GET", `/payroll/details?month=2026-09&orderId=${so}`, aT);
   ok(byOrderFilter.j.rows.length > 0 && byOrderFilter.j.rows.every(x => x.bed_no === 21), "按裁床单筛明细");
+  const merged = (await call("GET", `/payroll/details?month=2026-09&merge=1&userId=${wkId}`, aT)).j, flat = (await call("GET", `/payroll/details?month=2026-09&userId=${wkId}`, aT)).j;
+  const total = (d, k) => d.rows.reduce((n, r) => n + Number(r[k]), 0);
+  ok(merged.rows.length === merged.total && merged.total < flat.total && Math.abs(total(merged, "amount") - total(flat, "amount")) < 0.001
+    && total(merged, "qty") === total(flat, "qty") && total(merged, "records") === flat.total, "合并同一工序后，件数和金额跟逐条的一样");
   const unsettled = await call("GET", "/payroll/details?month=2026-09&status=unsettled", aT);
   ok(unsettled.j.rows.every(x => x.settled === false), "只看待结算");
   ok((await call("GET", `/payroll/details?month=2026-09&userId=${wkId}`, aT)).j.rows

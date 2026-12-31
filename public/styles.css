@@ -393,6 +393,9 @@ mark{background:rgba(255,196,0,.32);color:inherit;border-radius:3px;padding:0 1p
   font-size:15px;line-height:1;padding:0 2px;cursor:pointer}
 /* "＋ 选择"是这个控件唯一的入口，必须一眼看得见：文字用可读的 --violet-2，不用装饰色 --ink-3 */
 .chip.add{border-style:dashed;color:var(--violet-2)}
+/* 表单里选中的颜色 / 尺码 / 客户：是内容不是按钮，用浅底小圆角，别跟主按钮抢眼 */
+.opt-chips .chip{border-radius:var(--radius-xs);min-height:30px;padding:3px 10px;font-size:var(--fs-sub)}
+.opt-chips .chip.on{background:var(--lilac-soft);border-color:transparent;color:var(--violet-2)}
 /* 同心圆角：面板内边距 6px + 内部控件 10px = 面板 16px，内外圈看着才是一套。
    原来面板 8px 比里面的输入框 10px 还方，内层反而更圆，是反的 */
 .opt-panel{margin-top:8px;border:1px solid var(--line);border-radius:var(--radius-lg);
@@ -597,14 +600,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .sc-del svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;
   stroke-linecap:round;stroke-linejoin:round}
 /* 四个操作按钮一行排满，跟参考系统一致；文字缩到 --fs-cap 才塞得下 375 宽的屏 */
-.sc-acts{display:flex;gap:6px;padding:0 12px 12px}
-.sc-acts button{flex:1 1 0;min-width:0;padding:9px 2px;border-radius:var(--radius-sm);
-  border:1px solid var(--line-2);background:var(--card);color:var(--ink-2);
-  font-size:var(--fs-cap);white-space:nowrap;cursor:pointer;
-  transition:transform 140ms var(--ease-out),background-color 140ms ease}
-.sc-acts button:active{transform:scale(0.97);background:var(--card-2)}
 @media (min-width:768px){
-  .sc-acts button{font-size:var(--fs-sm);padding:9px 10px}
   .sc-thumb{width:84px;height:84px}
 }
 
@@ -612,17 +608,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .sync-row{align-items:flex-start;gap:10px}
 .sync-row input[type=checkbox]{margin-top:4px;flex:none;width:18px;height:18px}
 
-/* ---------- 生产进度：卡片里的进度条 ----------
-   进度条那一行：左边文字、右边百分比，中间的条吃掉剩余宽度 */
-.cc-prog{display:flex;align-items:center;gap:8px;padding:0 12px 10px}
-.cc-prog-t{color:var(--warn-ink);font-size:var(--fs-cap);white-space:nowrap}
-.cc-prog .pbar{flex:1;min-width:0}
-.cc-pct{color:var(--ink-2);font-size:var(--fs-cap);white-space:nowrap}
-/* 两个日期挤在半行里放不下（实测取值要 72px 只分到 50px），干脆让它们独占一整行 */
-.sc-dates{grid-column:1 / -1;align-items:baseline;flex-wrap:wrap;gap:1px 5px}
 /* 日期宁可折行也不能被省略号吃掉 */
-.sc-dates .sc-v{overflow:visible;text-overflow:clip}
-.sc-arrow{color:var(--ink-3);flex:none}
 /* 日期区间筛选：起止两个日期控件并排，中间一个波浪号 */
 .dr-pair{display:flex;align-items:center;gap:6px;min-width:0}
 .dr-pair .datefield{flex:1 1 0;min-width:0}
@@ -638,15 +624,9 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
    手机上一屏放不下 5 个尺码，横向滚动 + 首列（颜色名）冻结 */
 .tbl-wrap.matrix{overflow-x:auto;-webkit-overflow-scrolling:touch}
 .mx-tbl th.mx-head{position:sticky;left:0;z-index:1;background:var(--card);white-space:nowrap}
-.mx-cell{display:flex;flex-direction:column;gap:4px;min-width:88px}
-.mx-cell .in{padding:6px 8px;font-size:var(--fs-sm);min-height:34px;border-radius:calc(var(--radius-sm) - 2px)}
-.mx-sum{text-align:center;color:var(--ink-2);padding:10px 0 2px;font-size:var(--fs-sm)}
-.sw-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px 8px;padding:6px 0 2px}
-.sw-item{display:flex;align-items:center;gap:8px;font-size:var(--fs-sm)}
 .field.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media (min-width:768px){
   .tbl-wrap.matrix{overflow-x:visible}
-  .sw-grid{grid-template-columns:repeat(3,1fr)}
 }
 
 /* ---------- 裁床单统计 ----------
@@ -672,19 +652,6 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .ov-range .dr-sep{color:rgba(255,255,255,.75)}
 .ov-range .btn.ghost{flex:none;background:rgba(255,255,255,.18);border-color:transparent;color:#fff}
 
-/* ---------- 生产进度 ---------- */
-.bundle-card{margin-bottom:10px}
-/* 工序进展的环形进度：conic-gradient 画环，不引图表库 */
-.ring-wrap{display:flex;align-items:center;gap:16px;padding:12px}
-.ring{position:relative;width:88px;height:88px;flex:none;border-radius:50%;
-  display:grid;place-items:center;
-  background:conic-gradient(var(--brand) calc(var(--p) * 1%), var(--line) 0)}
-.ring::after{content:"";position:absolute;width:68px;height:68px;border-radius:50%;background:var(--card)}
-.ring span{position:relative;z-index:1;font-weight:650;font-size:var(--fs-sm)}
-.ring-nums{flex:1;min-width:0;display:flex;gap:10px}
-.rn{flex:1;min-width:0;text-align:center}
-.rn-v{font-size:var(--fs-xl);font-weight:650}
-.rn-l{font-size:var(--fs-cap);color:var(--ink-2);margin-top:2px}
 
 /* ---------- 打印菲票：#print-root 只在打印时显示（鉴权靠 Bearer token，不能新开窗口打印） ---------- */
 #print-root{display:none}
@@ -736,24 +703,14 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .dr-pair .date-btn{justify-content:flex-start}
 
 /* 卡片内单独一行的小操作按钮：跟卡片左右留白对齐，不要贴边 */
-.qty-edit-row{display:flex;gap:8px;padding:2px 12px 12px}
-.bundle-card .qty-edit-row{padding-top:0}
 
 /* 查看裁床单单头卡里的工序行 */
-.sc-procline{display:flex;gap:6px;padding:0 12px 12px;font-size:var(--fs-sm);flex-wrap:wrap}
-.sc-procline .sc-v{white-space:normal}
 
 /* ---------- 桌面端 ---------- */
 @media (min-width:768px){
   /* 卡片信息区在宽屏上有富余，键值改成三列排，日期行仍然独占一行 */
   .sc-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 20px}
   .style-card .sc-head{padding:16px 16px 12px}
-  .sc-acts{padding:0 16px 16px}
-  .qty-edit-row,.sc-procline{padding-left:16px;padding-right:16px}
-  .cc-prog{padding:0 16px 12px}
-  /* 打印设置、裁床编菲这类长表单在宽屏上不要拉满整屏宽 */
-  .mx-cell{min-width:104px}
-  .ring-wrap{gap:28px}
 }
 
 /* ---------- 扫菲打点 ---------- */
@@ -771,7 +728,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .row-sub,.mx-hint,.empty{text-wrap:pretty}
 
 /* 会变的数字统一等宽，跳动时列不会左右晃 */
-.sc-v,.cc-pct,.rn-v,.tk-rows,.mx-sum b{font-variant-numeric:tabular-nums}
+.sc-v,.tk-rows{font-variant-numeric:tabular-nums}
 .mx-tbl td.num,.tbl td.num,.pe-tbl input.num{font-variant-numeric:tabular-nums}
 
 /* 步进器按钮视觉上只有 28px，伪元素把可点区域撑到 40px，不占布局 */
@@ -781,7 +738,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .sw::after{content:"";position:absolute;left:0;top:50%;width:100%;height:40px;transform:translateY(-50%)}
 
 /* 明确列出过渡的属性，不用 transition:all，避免 layout 属性也被带进动画掉帧 */
-.sc-acts button,.act-btn,.chip,.stepper button,.sw{
+.act-btn,.chip,.stepper button,.sw{
   transition-property:transform,background-color,border-color,box-shadow,color;
   transition-duration:150ms;transition-timing-function:var(--ease-out)}
 
@@ -918,11 +875,6 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .pay-edit .field{background:none;padding-left:0;padding-right:0}
 .pay-edit .field:last-of-type{border-bottom:0;padding-bottom:12px}
 
-/* ---------- 进度条那一行的补充说明 ---------- */
-/* 进度条报的是"干了多少活"(工序件数)，能出货的件数是另一个口径，
-   用这行小字挂在条子下面，免得两个数摆在一起看着像打架 */
-.cc-note{font-size:var(--fs-micro);color:var(--ink-2);padding:0 12px 10px;margin-top:-6px;text-wrap:pretty}
-.cc-pct-sub{color:var(--ink-2)}
 
 /* ---------- 交互层：反馈与手势 ---------- */
 
@@ -935,8 +887,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 .group-title .link-btn.right{margin-left:auto;min-height:26px;padding:0 4px;font-size:var(--fs-sub)}
 
 /* 键盘操作要看得见焦点在哪 */
-.act-btn:focus-visible,.chip:focus-visible,.tool:focus-visible,.row-item.tap:focus-visible,.link-btn:focus-visible,
-.sc-acts button:focus-visible,.seg button:focus-visible,.sw:focus-visible,.dsb-item:focus-visible,.ph-add:focus-within,
+.act-btn:focus-visible,.chip:focus-visible,.tool:focus-visible,.row-item.tap:focus-visible,.link-btn:focus-visible,.seg button:focus-visible,.sw:focus-visible,.dsb-item:focus-visible,.ph-add:focus-within,
 .lb-btn:focus-visible,.lb-act:focus-visible,.notif-item:focus-visible{
   outline:2.5px solid var(--violet-2);outline-offset:2px}
 
@@ -948,7 +899,6 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
   .tool:hover{background:var(--lilac-soft)}
   /* .opt-row 原来 hover 成 --card-2，浅色模式下跟面板底色都是 #FFF，等于没有悬停态 */
   .row-item.tap:hover,.opt-row:hover{background:var(--bg)}
-  .sc-acts button:hover{border-color:var(--violet-2);color:var(--violet-2)}
   .chip:hover{border-color:var(--violet-2)}
   .link-btn:not(:disabled):hover{background:var(--lilac-soft)}
 }
@@ -1006,7 +956,7 @@ table.tbl{border-collapse:collapse;width:100%;font-size:var(--fs-body);min-width
 img.sc-thumb{font-size:0;transition:transform 140ms var(--ease-out)}   /* 图坏了别让替代文字撑出框 */
 img.sc-thumb:active{transform:scale(.96)}
 /* 长列表：屏幕外的卡片先不排版不绘制，几百个款式滑起来也不卡（老内核不认这个属性，照常渲染） */
-.style-card,.bundle-card{content-visibility:auto;contain-intrinsic-size:auto 170px}
+.style-card{content-visibility:auto;contain-intrinsic-size:auto 170px}
 
 /* ---------- 款式图片：选择器 ---------- */
 .photos-grid{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;border-radius:var(--radius);transition:background-color 150ms ease,box-shadow 150ms ease}
@@ -1178,8 +1128,6 @@ img.sc-thumb:active{transform:scale(.96)}
 .emp-main{grid-area:main;min-width:0}
 .emp-name{font-size:var(--fs-md);font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .emp-phone{font-size:var(--fs-cap);color:var(--ink-2);margin-top:1px}
-.emp-role{grid-area:role}
-.emp-role select.in{min-height:34px;padding:4px 30px 4px 10px;font-size:var(--fs-sm);width:auto;max-width:150px}
 .emp-acts{grid-area:acts;display:flex;gap:6px;flex-wrap:wrap}
 @media (min-width:768px){
   .emp-item{grid-template-columns:auto minmax(0,1fr) auto auto;grid-template-areas:"av main role acts"}
@@ -1411,11 +1359,6 @@ img.sc-thumb:active{transform:scale(.96)}
   @media(hover:hover) and (pointer:fine){ .act-btn.danger:hover{background:var(--bad-soft);box-shadow:inset 0 0 0 1px var(--bad)} }
   .act-btn.ghost{background:var(--card)}
   .act-btn[disabled],.act-btn:disabled{opacity:.4;cursor:default}
-  /* 卡片底部操作按钮按内容宽度靠右，不要一个个拉成半屏 */
-  .sc-acts{justify-content:flex-end;padding:0 14px 11px;gap:6px}
-  .sc-acts button{flex:0 0 auto;padding:0 12px;min-height:26px;font-size:var(--fs-cap);
-    border-radius:var(--radius-xs);border-color:var(--line-2)}
-  @media(hover:hover) and (pointer:fine){ .sc-acts button:hover{background:var(--bg);color:var(--ink)} }
 
   /* ---------- 表单控件 ---------- */
   .field{padding:9px 14px}
@@ -1531,7 +1474,7 @@ img.sc-thumb:active{transform:scale(.96)}
 @media(hover:hover) and (pointer:fine){ .pay-tbl tbody tr:hover td:nth-child(2){background:var(--bg)} }
 .pay-tbl tfoot th{background:var(--bg);font-weight:600;color:var(--ink);border-top:1px solid var(--line-2)}
 /* 无单价件数不为 0 要扎眼：这部分活算不出钱 */
-.pay-tbl .warn-n{color:var(--bad-ink);font-weight:600}
+.tbl .warn-n{color:var(--bad-ink);font-weight:600}
 .pay-ops{white-space:nowrap}
 .btn-stack{display:grid;gap:8px}
 @media(min-width:1024px){
@@ -1542,6 +1485,16 @@ img.sc-thumb:active{transform:scale(.96)}
   .pay-tbl td,.pay-tbl th{padding-left:8px;padding-right:8px}
   @media(hover:hover) and (pointer:fine){ .tbl tbody tr:hover td.pay-ops:last-child{background:var(--bg)} }
 }
+
+/* 表头里的小按钮：遮住 / 显示姓名，薪资排序 */
+.eye-btn,.sort-btn{border:0;background:none;padding:2px 4px;margin:-2px -4px;font:inherit;color:inherit;cursor:pointer;border-radius:var(--radius-xs)}
+.eye-btn{vertical-align:middle;color:var(--ink-2)}
+.eye-btn svg{width:16px;height:16px;display:block}
+/* 薪资明细：谁的、按什么看、打印导出，一行放完 */
+.flow-head{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:12px 16px 0}
+.flow-head .seg{margin:0}
+.flow-acts{display:flex;gap:8px;margin-left:auto}
+.filters .chkline{min-height:34px;display:flex;align-items:center;gap:6px}
 
 /* 工资条打印里的两列键值表 */
 @media print{
@@ -1575,6 +1528,117 @@ img.sc-thumb:active{transform:scale(.96)}
 @media(min-width:1024px) and (max-width:1439.98px){
   .cut-tbl td.pay-ops{white-space:normal;min-width:216px;line-height:2.1}
 }
+
+/* ---------- 裁床编菲 / 查看裁床单 / 打印菲票 ---------- */
+/* 款式那一行：图、款号、款名，右边是按钮或工序数 */
+.cf-style,.cv-head{display:flex;align-items:center;gap:12px;padding:12px 16px;flex-wrap:wrap}
+.cf-style .sc-thumb,.cv-head .sc-thumb{width:44px;height:44px;border-radius:var(--radius-xs)}
+.cf-style-main,.cv-title{display:flex;flex-direction:column;min-width:0;margin-right:auto}
+.cf-style-main b,.cv-title b{font-size:var(--fs-lg);font-weight:600;line-height:1.35}
+.cf-style-main span,.cv-title span{font-size:var(--fs-sub);color:var(--ink-2)}
+.cv-acts{display:flex;flex-wrap:wrap;gap:8px}
+.cv-info{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:12px 16px;margin:0;padding:12px 16px 16px;border-top:1px solid var(--line)}
+.cv-info dt{font-size:var(--fs-cap);color:var(--ink-2)}
+.cv-info dd{margin:0;font-size:var(--fs-sm);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cv-info .wide{grid-column:1/-1}
+/* 单头：四列一排，选项控件（客户、备注、颜色、尺码）各占两列 */
+.cf-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));overflow:visible;padding:4px 4px 8px}
+.cf-grid>.field{border-bottom:0;background:none;min-width:0}
+.cf-grid>.field>.in,.cf-grid>.field>select.in,.cf-grid>.field>.date-btn{max-width:none}
+.cp-checks .chkline{padding:3px 0;font-size:var(--fs-sm)}
+.cp-checks .chkline .row-sub{margin-left:8px}
+@media(min-width:1024px){ .cf-grid{grid-template-columns:repeat(4,minmax(0,1fr))} .cf-grid>.optbox,.cf-grid>.cp-checks,.cf-grid>.half{grid-column:span 2} }
+.cf-grid>.wide{grid-column:1/-1}
+
+/* 选项行：主文字一行、说明一行 */
+span.row-main>span{display:block}
+/* 裁床表：一行一层，一格一扎。左边层号、颜色固定，尺码列多了横着滚 */
+.cg-card{padding:12px 16px 16px;overflow:visible}
+.cg-add{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:8px}
+.cg-add-l{flex:none;width:44px;font-size:var(--fs-sub);color:var(--ink-2)}
+.cg-add .chip{border-radius:var(--radius-xs);padding:4px 10px;min-height:28px;font-size:var(--fs-sub)}
+.cg-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:12px 0 8px;padding-top:12px;border-top:1px solid var(--line);font-size:var(--fs-sm)}
+.cg-tools .seg{width:auto;margin:0}
+.cg-tools .seg button{padding:0 12px;white-space:nowrap}
+.cg-start{display:inline-flex;align-items:center;gap:6px;margin-left:auto}
+.cg-start .in{width:64px;text-align:right}
+.cg-empty{padding:32px 16px;text-align:center;color:var(--ink-2);font-size:var(--fs-sm);border:1px dashed var(--line-2);border-radius:var(--radius-sm);line-height:1.8}
+.cg-wrap{width:fit-content;max-width:100%;overflow:auto;max-height:62vh;border:1px solid var(--line);border-radius:var(--radius-sm)}
+.cg{border-collapse:separate;border-spacing:0;font-size:var(--fs-sm);font-variant-numeric:tabular-nums}
+.cg th,.cg td{padding:4px 6px;border-bottom:1px solid var(--line);border-right:1px solid var(--line);background:var(--card);font-weight:400;text-align:left;white-space:nowrap}
+.cg thead th,.cg tfoot th,.cg tfoot td{background:var(--bg);color:var(--ink-2);font-size:var(--fs-sub)}
+.cg thead tr:first-child th{position:sticky;top:0;z-index:2;height:36px}
+.cg tfoot th,.cg tfoot td{position:sticky;bottom:0;z-index:2;border-bottom:0;height:34px}
+.cg tbody tr:last-child td{border-bottom:0}
+.cg tfoot tr>*{border-top:1px solid var(--line)}
+.cg tr>*:last-child{border-right:0}
+.cg td.num,.cg .cg-sum{text-align:right}
+.cg td.num{padding-right:12px}
+.cg .cg-lay{position:sticky;left:0;z-index:1;width:72px;min-width:72px;max-width:72px;padding-left:12px}
+.cg .cg-color{position:sticky;left:72px;z-index:1;width:132px;min-width:132px;max-width:132px;overflow:hidden;text-overflow:ellipsis}
+.cg thead tr:first-child .cg-lay,.cg thead tr:first-child .cg-color,.cg tfoot .cg-lay,.cg tfoot .cg-color{z-index:3}
+.cg .cg-size{text-align:right;color:var(--ink);font-weight:600}
+.cg .cg-size span{margin-right:4px}
+.cg .cg-sum{min-width:72px;color:var(--ink);font-weight:600}
+.cg .cg-del{width:40px;text-align:center}
+.cg .in{min-height:30px;padding:2px 8px;border-radius:var(--radius-xs)}
+.cg .in.num{width:72px;text-align:right}
+.cg .in[readonly]{background:var(--bg);color:var(--ink-2)}
+.cg-in{display:flex;align-items:center;justify-content:flex-end;gap:6px}
+.cg-no{min-width:24px;text-align:right;font-size:var(--fs-cap);color:var(--ink-2)}
+.cg-in.two .in:first-child{width:58px;color:var(--violet-2)}
+.cg-cell.scanned .cg-no::after{content:"✓";margin-left:2px;color:var(--ok-ink)}
+.cg-mul td,.cg-mul th{background:var(--bg)}
+.cg-mul td{text-align:right}
+.cg-x{border:0;background:none;color:var(--ink-2);width:24px;height:24px;border-radius:var(--radius-xs);cursor:pointer;font-size:var(--fs-md);line-height:1}
+.cg-x:disabled{opacity:.3;cursor:not-allowed}
+@media(hover:hover) and (pointer:fine){ .cg-x:hover:not(:disabled){background:var(--bad-soft);color:var(--bad-ink)} }
+
+/* 表单底部的保存条：表再长，合计和保存都看得见 */
+.cf-bar{position:sticky;bottom:0;z-index:20;display:flex;align-items:center;gap:8px;padding:12px 16px;background:var(--card);
+  border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 -4px 16px rgba(0,0,0,.05)}
+.cf-bar-sum{margin-right:auto;font-size:var(--fs-sm);color:var(--ink-2)}
+.cf-bar-sum b{font-size:var(--fs-lg);color:var(--ink);font-weight:600}
+.cf-bar .btn{min-width:88px}
+
+/* 查看：编菲表 */
+.cv-tbl{min-width:0}
+.cv-tbl .num{text-align:right}
+.cv-tbl td,.cv-tbl th{white-space:nowrap}
+.cv-grid{width:auto;min-width:100%}
+.cv-grid .cv-z{text-align:center}
+.cv-grid .cv-no{color:var(--ink-2);border-left:1px solid var(--line)}
+.cv-tbl tfoot td{border-top:1px solid var(--line-2);border-bottom:0;background:var(--bg)}
+.cp-scroll{max-height:52vh;overflow:auto}
+.cp-scroll thead th{position:sticky;top:0;background:var(--card);z-index:1}
+.cp-ck{width:44px}
+.tbl .cp-note{width:40%}
+.co-cp-list{max-height:220px;overflow:auto;margin-top:8px}
+
+/* ---------- 生产进度 ---------- */
+.pg-sum{border-top:1px solid var(--line);margin:0}
+.pg-tools{display:flex;align-items:center;gap:8px;margin-bottom:12px}
+.pg-tools .searchbar{flex:0 1 360px;margin:0}
+.pg-cell{display:flex;align-items:center;gap:8px;min-width:150px}
+.pg-cell .pbar{flex:1;max-width:160px;min-width:56px}
+.pg-cell .num{font-size:var(--fs-sub);color:var(--ink-2);text-align:left}
+.tag.idle{background:var(--bg);color:var(--ink-2)}
+.pg-row{cursor:pointer}
+.pg-row.on>td{background:var(--bg);border-bottom-color:transparent}
+.pg-tw{width:36px;padding-right:0}
+.pg-arrow{border:0;background:none;width:24px;height:24px;font-size:20px;line-height:1;color:var(--ink-2);cursor:pointer;border-radius:var(--radius-xs)}
+.pg-arrow[aria-expanded=true]{transform:rotate(90deg)}
+.pg-detail>td{background:var(--bg);padding:0 12px 12px 44px}
+.pg-detail .tbl{background:var(--card);border:1px solid var(--line);border-radius:var(--radius-sm);border-collapse:separate;border-spacing:0;overflow:hidden}
+.pg-detail .tbl td{padding:7px 12px}
+.pg-only{margin-bottom:8px;font-size:var(--fs-sm)}
+.pm-tbl .pm-first>*{border-top:1px solid var(--line-2)}
+.pm-tbl tbody th{color:var(--ink);font-weight:600;vertical-align:middle}
+.pm-tbl .pm-k{color:var(--ink-2)}
+.pm-tbl tbody tr:first-child>*{border-top:0}
+@media(min-width:641px){ .modal.wide{max-width:min(960px,calc(100vw - 48px))} }
+.pg-modal-tbl{max-height:60vh;overflow:auto}
+.m-note{font-size:var(--fs-sm);color:var(--ink-2);margin-bottom:12px;text-align:left}
 
 /* 款式列表表格：沿用裁床单表的密度，缩略图那列窄一点 */
 .style-tbl{min-width:960px}
@@ -1719,6 +1783,52 @@ img.sc-thumb:active{transform:scale(.96)}
   /* 员工列表 */
   .emp-item{padding:10px 12px}
   .style-card .sc-head{padding:11px 11px 8px}
-  .sc-acts{padding:0 11px 11px}
   .sc-thumb{width:56px;height:56px}
+}
+
+/* 列表上方那一行：左边说明，右边按钮 */
+.tool-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+.tool-t{margin-right:auto;font-size:var(--fs-sm);font-weight:600;font-variant-numeric:tabular-nums}
+.num-l{font-variant-numeric:tabular-nums}
+.sort-btn::after{content:" " attr(data-dir)}
+/* 工序编辑器：表格上面一条工具栏，下面一行合计 */
+.pe-bar{display:flex;align-items:center;flex-wrap:wrap;gap:12px 24px;padding:12px 16px;border-bottom:1px solid var(--line)}
+.pe-bar-i{display:flex;align-items:center;gap:8px;font-size:var(--fs-sm);color:var(--ink-2)}
+.pe-bar .seg{margin:0}
+.pe-bar-acts{display:flex;gap:8px;margin-left:auto}
+.pe-foot{display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:10px 16px}
+.pe-total{margin-left:auto;font-size:var(--fs-sm);color:var(--ink-2)}
+.pe-total b{color:var(--ink)}
+/* ---------- 电脑端：更密、更安静 ---------- */
+@media(min-width:1024px){
+  /* 表格里的操作改成文字按钮：一行五六个带框的按钮，比内容还抢眼 */
+  .tbl .act-btn{background:none;box-shadow:none;color:var(--violet-2);padding:0 6px}
+  .tbl .act-btn.danger{background:none;color:var(--bad-ink)}
+  .tbl td.pay-ops .act-btn:first-child{margin-left:-6px}
+  /* 统计条：标签和数字排成一行，数字还是最显眼的 */
+  .sum-item{display:flex;flex-direction:row-reverse;justify-content:flex-end;align-items:baseline;gap:10px;padding:10px 16px;text-align:left}
+  .sum-num{font-size:var(--fs-lg);font-weight:650}
+  .sum-label{margin:0}
+  /* 筛选条：等宽格子，换行后上下也对得齐；按钮跟输入框一样高、底边对齐 */
+  .filters{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:12px;padding:12px 16px}
+  .card>.filters{padding:12px 16px}
+  .filters>.field,.filters>.field.wide{width:auto;padding:0;min-width:0}
+  .filters>.field.wide{grid-column:span 2}
+  .filters .filter-acts{flex-wrap:nowrap}
+  .filters .filter-acts .btn{flex:none;min-height:32px;padding:0 14px;font-size:var(--fs-sm)}
+  .filters .seg,.pe-bar .seg{min-height:32px;padding:2px;border-radius:var(--radius-sm)}
+  .filters .seg button,.pe-bar .seg button{min-height:28px;padding:0 10px;font-size:var(--fs-cap);border-radius:calc(var(--radius-sm) - 2px)}
+  .filters .seg button{padding:0 6px}
+  .filters .seg button,.pe-bar .seg button{white-space:nowrap}
+  .cf-bar>.btn:first-child{margin-left:auto}
+  .mx-tbl .num,.mx-tbl th:not(.mx-head){text-align:right}
+  .flow-tbl td,.flow-tbl th{padding-left:6px;padding-right:6px}
+  .group-title .row-sub{font-weight:400;margin-left:8px}
+  /* 权限：左边模块，右边能做的事横着排，一屏看完 */
+  .auth-node{display:grid;grid-template-columns:220px minmax(0,1fr)}
+  .auth-kids{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));background:none;padding:4px 0;border-left:1px solid var(--line)}
+  .auth-row{padding:9px 16px}
+  .auth-row.kid{padding:7px 16px}
+  .auth-row input{width:16px;height:16px}
+  .auth-row.kid .auth-name{color:var(--ink)}
 }

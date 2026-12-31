@@ -3,20 +3,21 @@
 
 /* ---- 页面渲染 ---- */
 // /style-options 接口拉回来的尺码/颜色/客户选项池，取值时兜底成空数组
-function setStyleOptions(o) { state.styleOptions = { sizes: o.sizes || [], colors: o.colors || [], customers: o.customers || [] }; }
+function setStyleOptions(o) { state.styleOptions = { sizes: o.sizes || [], colors: o.colors || [], customers: o.customers || [], ticketNotes: o.ticketNotes || [] }; }
 
 /* ---------- 款式的尺码/颜色/客户选项控件 ----------
  * 已选项 chip 自带 × 可删，选项的增删都收进同一个下拉面板里。 */
 const OPT_META = {
   size: { label: "款式尺码", listKey: "sizes", multi: true, ph: "搜索 / 选择尺码" },
   color: { label: "款式颜色", listKey: "colors", multi: true, ph: "搜索 / 选择颜色" },
-  customer: { label: "客户名称", listKey: "customers", multi: false, ph: "搜索 / 选择客户" }
+  customer: { label: "客户名称", listKey: "customers", multi: false, ph: "搜索 / 选择客户" },
+  ticketNote: { label: "菲票备注", listKey: "ticketNotes", multi: false, ph: "搜索 / 选择菲票备注" }
 };
-// 选项控件改的是哪张表单：款式表单，或裁床编菲（只用客户这一项）
-const optForm = () => (route.v === "cutform" ? state.cf : styleForm);
+// 选项控件改的是哪张表单：裁床编菲（新建 / 修改）、打印菲票，其余都是款式表单
+const optForm = () => ({ cutform: state.cf, cutedit: state.cf, cutprint: state.cp }[route.v] || styleForm);
 function optSelected(type) {
   const f = optForm();
-  if (type === "customer") return f.customer ? [f.customer] : [];
+  if (!OPT_META[type].multi) return f[type] ? [f[type]] : [];
   const map = type === "size" ? f.size : f.color;
   return Object.keys(map).filter((k) => map[k]);
 }
@@ -86,7 +87,7 @@ Object.assign(A, {
     const v = decodeURIComponent(encV);
     A.syncStyleForm();
     const f = optForm();
-    if (type === "customer") { f.customer = f.customer === v ? "" : v; state.optUI[type].open = false; }
+    if (!OPT_META[type].multi) { f[type] = f[type] === v ? "" : v; state.optUI[type].open = false; }
     else { const m = type === "size" ? f.size : f.color; if (m[v]) delete m[v]; else m[v] = true; }
     render();
   },
@@ -94,7 +95,7 @@ Object.assign(A, {
     const v = decodeURIComponent(encV);
     A.syncStyleForm();
     const f = optForm();
-    if (type === "customer") f.customer = "";
+    if (!OPT_META[type].multi) f[type] = "";
     else delete (type === "size" ? f.size : f.color)[v];
     render();
   },
@@ -112,7 +113,7 @@ Object.assign(A, {
         const o = await api("GET", "/style-options");
         setStyleOptions(o);
         const f = optForm();
-        if (type === "customer") { f.customer = value; state.optUI[type].open = false; }
+        if (!OPT_META[type].multi) { f[type] = value; state.optUI[type].open = false; }
         else (type === "size" ? f.size : f.color)[value] = true;
         state.optUI[type].kw = "";
         const el = $("opt-kw-" + type); if (el) el.value = "";
@@ -131,7 +132,7 @@ Object.assign(A, {
       const f = optForm();
       if (type === "size") delete f.size[value];
       else if (type === "color") delete f.color[value];
-      else if (f.customer === value) f.customer = "";
+      else if (f[type] === value) f[type] = "";
       render(); toast("已删除");
     } catch (e) { toast((e && e.error) || "删除失败"); }
   },

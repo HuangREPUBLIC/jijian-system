@@ -9,7 +9,7 @@ const cutting = require("../routes_cutting");
 const { resolvePrice } = require("../pricing");
 const { cnToday, isDay } = require("../daytime");
 const { wrapAsync } = require("../async_router");
-const { stripPrices } = require("./shared");
+const { recordPrices } = require("./shared");
 
 const router = express.Router();
 wrapAsync(router, ["get", "post", "put", "patch", "delete", "all"]);
@@ -77,8 +77,8 @@ router.post("/scan", A.authRequired, async (req, res) => {
   let id, qty, unitPrice, remaining;
   try {
     await conn.beginTransaction();
-    // 件数和工序都以锁住之后读到的为准：刚才那一下可能有人正在改裁床件数、同步工序
-    const [[locked]] = await conn.query("SELECT qty FROM jj_cut_bundles WHERE id = ? FOR UPDATE", [bundle.id]);
+    // 件数、尺码（分码单价要用）和工序都以锁住之后读到的为准：刚才那一下可能有人正在改裁床件数、同步工序
+    const [[locked]] = await conn.query("SELECT qty, size FROM jj_cut_bundles WHERE id = ? FOR UPDATE", [bundle.id]);
     const [[procNow]] = await conn.query("SELECT id FROM jj_cut_order_processes WHERE id = ? AND deleted = 0 LOCK IN SHARE MODE", [proc.id]);
     if (!locked || !procNow) {
       await conn.rollback();
@@ -106,7 +106,7 @@ router.post("/scan", A.authRequired, async (req, res) => {
     }
 
     // 单价在打点这一刻定死：之后改工价不会追溯改动已经算过的工资
-    unitPrice = resolvePrice(proc, { size: bundle.size, role: actor.role });
+    unitPrice = resolvePrice(proc, { size: locked.size, role: actor.role });
     remaining = left - qty;
 
     id = uid();
@@ -124,6 +124,10 @@ router.post("/scan", A.authRequired, async (req, res) => {
     conn.release();
   }
 
+  // 协助扫菲：替别人记的活，留一笔是谁记的
+  if (targetUserId !== req.user.id) {
+    await logOp(req.user.id, `协助扫菲：${await scanLabel({ id })} ${actor.name} ${round2(qty)}件`, "scan");
+  }
   const row = await db.prepare("SELECT * FROM jj_scan_records WHERE id=?").get(id);
   const [record] = await recordPrices(req.user,
     [Object.assign(row, { show_price: proc.show_price, visible_roles: proc.visible_roles })]);
@@ -155,13 +159,6 @@ router.post("/scan", A.authRequired, async (req, res) => {
   })();
 });
 
-// 打点记录上的单价就是工资：别人的只有管薪资的人能看，自己的按工序「显示价格」来
-async function recordPrices(user, rows) {
-  if (A.can(user, "pay")) return rows;
-  if (rows.some((r) => r.user_id !== user.id)) return rows.map((r) => Object.assign(r, { unit_price: null }));
-  return stripPrices(user, rows);
-}
-
 router.get("/scan", A.authRequired, async (req, res) => {
   const { date } = req.query;
   let userId = req.query.userId;
@@ -185,15 +182,60 @@ router.get("/scan", A.authRequired, async (req, res) => {
   })) });
 });
 
+// 这条打点是哪一扎哪道工序，操作记录和通知里用
+const scanLabel = async (r) => {
+  const x = await db.prepare(`SELECT st.code, st.name, o.bed_no, b.bundle_no, p.name AS proc FROM jj_scan_records s
+    LEFT JOIN jj_styles st ON st.id = s.style_id LEFT JOIN jj_cut_orders o ON o.id = s.order_id
+    LEFT JOIN jj_cut_bundles b ON b.id = s.bundle_id LEFT JOIN jj_cut_order_processes p ON p.id = s.order_process_id WHERE s.id=?`).get(r.id);
+  return x && x.bundle_no ? `${x.code || x.name} 床次${x.bed_no} 扎号${x.bundle_no}「${x.proc || "工序"}」` : "自由打点";
+};
+
+/* ---------------- 改菲：把某人扫过的一条件数改对 ---------------- */
+router.patch("/scan/:id", A.authRequired, async (req, res) => {
+  const qty = Number(req.body && req.body.qty), note = String((req.body && req.body.note) || "").trim().slice(0, 200);
+  if (!(Number.isInteger(qty) && qty > 0)) return res.status(400).json({ error: "调整后数量要填大于 0 的整数；这条不算数就用「删除」" });
+  const r = await db.prepare("SELECT * FROM jj_scan_records WHERE id=?").get(req.params.id);
+  if (!r) return res.status(404).json({ error: "记录不存在" });
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    const fail = async (error) => { await conn.rollback(); return res.status(400).json({ error }); };
+    // 跟扫菲一样先锁这一扎，别人同时扫这一扎时才不会加起来超过裁床件数
+    if (r.bundle_id) {
+      const [[b]] = await conn.query("SELECT qty, bundle_no FROM jj_cut_bundles WHERE id=? FOR UPDATE", [r.bundle_id]);
+      const [[o]] = await conn.query("SELECT COALESCE(SUM(qty),0) AS q FROM jj_scan_records WHERE bundle_id=? AND order_process_id=? AND id<>?",
+        [r.bundle_id, r.order_process_id, r.id]);
+      const max = b ? b.qty - Number(o.q) : 0;
+      if (qty > max) return await fail(`最多只能改到 ${round2(max)} 件，扎号 ${b ? b.bundle_no : ""} 这道工序就这么多`);
+    }
+    // 已结算的不能改：钱已经发了。条件写在 UPDATE 里，跟正在结算的人不会撞上
+    const [up] = await conn.query("UPDATE jj_scan_records SET qty=?, note=? WHERE id=? AND settle_id IS NULL", [qty, note || null, r.id]);
+    if (!up.affectedRows) return await fail("这条扫菲已经结算了，要先取消那笔结算才能改");
+    await conn.commit();
+  } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
+
+  if (qty !== r.qty) {
+    const who = (await A.userById(r.user_id) || {}).name || "已删除的员工", label = await scanLabel(r);
+    const what = `${who} ${round2(r.qty)} → ${qty} 件${note ? `（${note}）` : ""}`;
+    await logOp(req.user.id, `改菲：${label} ${what}`, "scan");
+    await notifyManagers(`${req.user.name} 改菲：${label} ${what}`, r.order_id ? "/cutprogress/" + r.order_id : "/", req.user.id,
+      { actorName: req.user.name, targetLabel: label, what, tag: "scan-" + r.id });
+  }
+  const [record] = await recordPrices(req.user, [await db.prepare(`SELECT s.*, p.show_price, p.visible_roles FROM jj_scan_records s
+    LEFT JOIN jj_cut_order_processes p ON p.id = s.order_process_id WHERE s.id=?`).get(r.id)]);
+  res.json({ record });
+});
+
 router.delete("/scan/:id", A.authRequired, async (req, res) => {
   const r = await db.prepare("SELECT * FROM jj_scan_records WHERE id=?").get(req.params.id);
   if (!r) return res.status(404).json({ error: "记录不存在" });
   if (r.user_id !== req.user.id && !A.isManager(req.user)) return res.status(403).json({ error: "没有权限删除" });
+  const label = await scanLabel(r);
   // 已经结算的不能删：删掉再扫一次，同一扎的钱就发两遍。条件写在 DELETE 里，跟正在结算的人不会撞上
   const gone = await db.prepare("DELETE FROM jj_scan_records WHERE id=? AND settle_id IS NULL").run(r.id);
   if (!gone.affectedRows) return res.status(400).json({ error: "这条打点已经结算了，要先取消那笔结算才能删" });
   const who = await A.userById(r.user_id);
-  await logOp(req.user.id, `删除打点：${who ? who.name : "已删除的员工"} ${r.date} ${round2(r.qty)}件`, "scan");
+  await logOp(req.user.id, `删除扫菲记录：${label} ${who ? who.name : "已删除的员工"} ${r.date} ${round2(r.qty)}件`, "scan");
   res.json({ ok: true });
 });
 

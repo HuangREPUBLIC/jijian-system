@@ -46,7 +46,7 @@ function vStyles() {
   const head = `<section class="group"><div class="list-bar">
       <div class="list-bar-search">${searchbarHtml("st-kw", kw,
     "搜款号 / 款名 / 客户，空格隔开可组合", "A.setStyleKw")}</div>
-      <button class="btn mini" onclick="A.applyStyleKw()">搜索</button>
+      <button class="btn ghost mini" onclick="A.applyStyleKw()">搜索</button>
       ${can("style.create") ? `<button class="btn mini" onclick="A.newStyle()">＋ 新增款式</button>` : ""}
     </div></section>`;
   if (shown === null) return head + skeletonHtml(5);
@@ -89,20 +89,19 @@ function vStyles() {
 function vStyleForm() {
   const f = styleForm;
   return `<section class="group">
-    <div class="group-title">基础信息</div>
-    <div class="card">
-      <div class="field"><span>款式图片</span>${photoPicker("style")}</div>
+    <div class="group-title">${f.srcCode ? `从「${esc(f.srcCode)}」复制` : "基础信息"}</div>
+    <div class="card cf-grid sf-grid">
+      <div class="field wide"><span>款式图片</span>${photoPicker("style")}</div>
       <label class="field"><span>款号<span class="req">*</span></span>
-        <input class="in ${f.err.code ? "bad" : ""}" id="sf-code" value="${esc(f.code)}" placeholder="请输入款号">
+        <input class="in ${f.err.code ? "bad" : ""}" id="sf-code" value="${esc(f.code)}" placeholder="${f.srcCode ? "填新款号，不能跟原款号重复" : "请输入款号"}">
         ${f.err.code ? `<div class="field-err">${esc(f.err.code)}</div>` : ""}</label>
-      <label class="field"><span>款式名称<span class="req">*</span></span>
-        <input class="in ${f.err.name ? "bad" : ""}" id="sf-name" value="${esc(f.name)}" placeholder="请输入款式名称">
-        ${f.err.name ? `<div class="field-err">${esc(f.err.name)}</div>` : ""}</label>
+      <label class="field"><span>款式名称</span>
+        <input class="in" id="sf-name" value="${esc(f.name)}" placeholder="选填"></label>
+      <label class="field half"><span>款式备注</span>
+        <input class="in" id="sf-note" value="${esc(f.note || "")}" placeholder="选填，只在款式列表里看"></label>
       ${optPickerHtml("size")}
       ${optPickerHtml("color")}
       ${optPickerHtml("customer")}
-      <label class="field"><span>款式备注</span>
-        <input class="in" id="sf-note" value="${esc(f.note || "")}" placeholder="选填，印不到菲票上，只在款式列表里看"></label>
     </div>
   </section>
 
@@ -111,40 +110,47 @@ function vStyleForm() {
     ${procEditorHtml()}
   </section>
 
-  <section class="group"><div class="btn-row" style="padding-left:0;padding-right:0">
-    <button class="btn block" onclick="A.saveStyle()">提交</button>
-    <button class="btn ghost block" onclick="A.cancelStyle()">取消</button></div></section>`;
+  <div class="cf-bar"><span class="cf-bar-sum"></span>
+    <button class="btn ghost" onclick="A.cancelStyle()">取消</button>
+    <button class="btn" onclick="A.saveStyle()">提交</button></div>`;
 }
 function vStyleProcs() {
   // go() 切路由后会先同步 render() 一次，这时 loadView 还没跑完，state.pe 可能还是上一个页面
   // 留下的 null（或者上一个款式的数据）——不判空直接调用 procEditorHtml() 会当场报错。
   if (!state.pe || state.pe.styleId !== route.id) return skeletonHtml(4);
   if (!can("style.process")) return procEditorHtml();
-  return procEditorHtml() + `<section class="group"><div class="btn-row" style="padding-left:0;padding-right:0">
-    <button class="btn block" onclick="A.peSubmit()">保存</button>
-    <button class="btn ghost block" onclick="go('styles')">取消</button></div></section>`;
+  return procEditorHtml() + `<div class="cf-bar"><span class="cf-bar-sum"></span>
+    <button class="btn ghost" onclick="go('styles')">取消</button>
+    <button class="btn" onclick="A.peSubmit()">保存</button></div>`;
 }
 
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
 Object.assign(A, {
-  newStyle() {
+  async newStyle() {
     clearPhotoDraft(); photoDraft.style = [];
     styleForm = { id: "", name: "", code: "", customer: "", note: "", size: {}, color: {}, err: {}, origImages: [] };
-    state.pe = { styleId: null, mode: "default", sizes: [], roles: [], items: [], loaded: true };
+    const pe = state.pe = { styleId: null, mode: "default", sizes: [], roles: [], items: [], loaded: true };
     formSnap.base = formSnap();
     render(); window.scrollTo(0, 0);
     // 新建款式也可能要按岗位设可见性，异步把岗位列表补上（普通员工没有权限就留空，不阻塞表单）
-    api("GET", "/roles").then(r => { if (state.pe) { state.pe.roles = r.roles || []; render(); } }).catch(() => {});
+    const [r, t] = await Promise.all([api("GET", "/roles").catch(() => ({})), api("GET", "/process-templates").catch(() => ({}))]);
+    if (state.pe !== pe) return;
+    pe.roles = r.roles || [];
+    // 默认工序模板自动带进来；手快已经自己加了工序的就不覆盖
+    const def = (t.list || []).find((x) => x.isDefault);
+    if (def && !pe.items.length && can("style.process")) { pe.items = tplItemsToPe(def.items); syncPeForms(); formSnap.base = formSnap(); }
+    syncPeForms(); render();
   },
   // 编辑款式：工序和原图分开取。工序没取到之前不许提交（否则会用空列表把库里的工序整套覆盖掉）；
   // 原图没取到时图片区锁住并给"重新加载"，保存时不带图片字段
-  async editStyle(id) {
+  // copy=true 是「复制款式」：同一张表单带好数据、款号留空，提交时按新款存
+  async editStyle(id, copy) {
     const s = (state.styles || []).find(x => x.id === id); if (!s) return;
     const size = {}, color = {};
     String(s.size || "").split(",").forEach(x => { if (x) size[x] = true; });
     String(s.color || "").split(",").forEach(x => { if (x) color[x] = true; });
     clearPhotoDraft();
-    styleForm = { id: s.id, name: s.name, code: s.code || "", customer: s.customer || "", note: s.note || "", size, color, err: {}, origImages: null, imageCount: s.image_count || 0 };
+    styleForm = { id: copy ? "" : s.id, srcId: s.id, srcCode: copy ? s.code || s.name : "", name: s.name, code: copy ? "" : s.code || "", customer: s.customer || "", note: s.note || "", size, color, err: {}, origImages: null, imageCount: s.image_count || 0 };
     state.pe = { styleId: s.id, mode: "default", sizes: String(s.size || "").split(",").filter(Boolean), roles: [], items: [], loaded: false };
     formSnap.base = null;
     A.loadStyleImages();
@@ -154,13 +160,13 @@ Object.assign(A, {
         api("GET", `/styles/${id}/processes`),
         api("GET", "/roles").catch(() => ({ roles: [] }))
       ]);
-      if (!styleForm || styleForm.id !== id) return;          // 等的时候已经退出了编辑
+      if (!styleForm || styleForm.srcId !== id) return;          // 等的时候已经退出了编辑
       state.pe = {
         styleId: s.id, loaded: true,
         mode: (r.list[0] && r.list[0].price_mode) || "default",
         sizes: String(s.size || "").split(",").filter(Boolean),
         roles: roleRes.roles || [],
-        items: r.list.map(procToPe)
+        items: r.list.map((x) => Object.assign(procToPe(x), copy ? { id: undefined, scanned: false } : null))
       };
       formSnap.base = formSnap();
       render();
@@ -168,15 +174,15 @@ Object.assign(A, {
   },
   // 取编辑中款式的原图（失败可重试）；取回之前按张数摆占位
   async loadStyleImages() {
-    const f = styleForm; if (!f || !f.id) return;
+    const f = styleForm; if (!f || !f.srcId) return;
     f.imagesLocked = false;
     photoDraft.style = Array.from({ length: f.imageCount }, () => ({ key: "p" + (++photoSeq), src: "", data: "", status: "processing" }));
     refreshPicker("style");
     try {
-      const full = await api("GET", "/styles/" + f.id);
+      const full = await api("GET", "/styles/" + f.srcId);
       if (styleForm !== f) return;
       const imgs = styleImages(full.style || {});
-      cacheFullImgs(f.id, imgs.filter(showable));
+      cacheFullImgs(f.srcId, imgs.filter(showable));
       f.origImages = imgs;
       photoDraft.style = imgs.map(photoItem);
       if (formSnap.base && state.pe && state.pe.loaded) formSnap.base = formSnap();
@@ -202,27 +208,14 @@ Object.assign(A, {
   applyStyleKw() { state.styleKw = val("st-kw"); state.stPage = 1; render(); },
   setStylePage(n) { state.stPage = Math.max(1, n); render(); window.scrollTo(0, 0); },
 
-  // 复制款式：连工序一起复制一份，只要填新款号（款名默认跟着原款，可以改）
-  copyStyle(id) {
-    const s = (state.styles || []).find(x => x.id === id); if (!s) return;
-    modal({
-      title: "复制款式", okText: "复制",
-      html: `<div class="card" style="margin-top:0">
-        <div class="row-item"><div class="row-main">
-          <div class="row-label">从「${esc(s.code || s.name)}」复制</div>
-          <div class="row-sub">图片、尺码颜色、客户和 ${num(s.process_count || 0)} 道工序都会带过去</div></div></div>
-        <label class="field"><span>新款号<span class="req">*</span></span>
-          <input class="in" id="cs-code" placeholder="不能跟原款号重复"></label>
-        <label class="field"><span>款名</span>
-          <input class="in" id="cs-name" value="${esc(s.name || "")}"></label>
-      </div>`,
-      onOk: () => {
-        const code = val("cs-code").trim();
-        if (!code) { toast("请填写新款号"); return false; }
-        run(() => api("POST", `/styles/${id}/copy`, { code, name: val("cs-name").trim() }), "已复制");
-        return true;
-      }
-    });
+  // 复制款式：打开带好数据的完整表单，款号留空。cutSeed 是「复制裁床单 › 复制成新款」带过来的单
+  async copyStyle(id, cutSeed) {
+    if (route.v !== "styles") go("styles");
+    if (!(state.styles || []).some((x) => x.id === id)) await loadView("styles");
+    if (!state.styles.some((x) => x.id === id)) return toast("原款式不存在或已删除");
+    const loading = A.editStyle(id, true);
+    styleForm.cutSeed = cutSeed || null;
+    return loading;
   },
 
   // 同步工序：裁床单的工序是下单时的快照（改价不追溯历史工资），要生效得在这里选单同步
@@ -267,9 +260,8 @@ Object.assign(A, {
       const f = styleForm;
       if (!f) return;
       f.err = {};
-      if (!f.name) f.err.name = "请填写款式名称";
       if (!f.code) f.err.code = "请填写款号";
-      if (f.err.name || f.err.code) {
+      if (f.err.code) {
         render();
         // 滚到第一个出错的输入框并聚焦，别让人在长表单里自己找
         const bad = document.querySelector(".in.bad"); if (bad) { bad.scrollIntoView({ block: "center" }); bad.focus(); }
@@ -288,7 +280,7 @@ Object.assign(A, {
       };
       // 图片没动过就不带图片字段，避免改个款名也要把几 MB 的图原样再传一遍
       const same = f.origImages && f.origImages.length === images.length && f.origImages.every((u, k) => u === images[k]);
-      if (!f.imagesLocked && !(f.id && same)) {
+      if (!f.imagesLocked && !(f.srcId && same)) {
         body.images = images; body.image = images[0] || "";
         if (images[0]) { try { body.thumb = await makeThumb(images[0]); } catch (e) { } }
       }
@@ -296,13 +288,16 @@ Object.assign(A, {
         toast("保存中…", true);
         // 只有新建权限的人，款式存上、工序没存上再点一次时不能走修改（会被拒），直接补工序
         const r = f.id && !can("style.edit") ? null
-          : await api(f.id ? "PATCH" : "POST", f.id ? "/styles/" + f.id : "/styles", body);
+          : f.id ? await api("PATCH", "/styles/" + f.id, body)
+            : await api("POST", f.srcId ? `/styles/${f.srcId}/copy` : "/styles", body);
         // 款式已经存进去了，立刻记住编号：下面存工序万一失败，再点提交是接着改这一款，不会又建一款
         const styleId = f.id = f.id || r.style.id;
         if (body.images) { f.origImages = images; cacheFullImgs(styleId, images.filter(showable)); }
         pe.styleId = styleId;
         if (can("style.process")) await api("PUT", `/styles/${styleId}/processes`, { items });
         if (styleForm === f) { styleForm = null; state.pe = null; clearPhotoDraft(); formSnap.base = null; }
+        // 从「复制裁床单 › 复制成新款」来的：款建好了，接着带裁床表去编菲
+        if (f.cutSeed) { state.cfSeed = f.cutSeed; toast("款式已建好，接着编菲"); return go("cutform", styleId); }
         if (route.v === "styles") { await loadView("styles"); render(); }
         toast("已保存");
       } catch (e) {

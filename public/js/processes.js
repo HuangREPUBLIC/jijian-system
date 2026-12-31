@@ -43,8 +43,7 @@ function vProcesses() {
       <div class="sum-item"><div class="sum-num num">${(list || []).length}</div><div class="sum-label">模板数量</div></div>
       <div class="sum-item"><div class="sum-num num">${totalProcs}</div><div class="sum-label">工序总数</div></div>
     </div></section>
-    ${ed ? `<section class="group"><div class="btn-row" style="padding-left:0;padding-right:0">
-      <button class="btn" onclick="A.tplNew()">创建模板</button></div></section>` : ""}`;
+    ${ed ? `<div class="tool-row"><button class="btn" onclick="A.tplNew()">创建模板</button></div>` : ""}`;
   if (list === null) return head + skeletonHtml(3);
   if (!list.length) return head + `<section class="group"><div class="card">${
     emptyHtml("还没有工序模板。把常用的一整套工序存成模板，建款式时「选择模板」一键套用。", "processes")}</div></section>`;

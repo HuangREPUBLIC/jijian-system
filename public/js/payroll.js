@@ -28,7 +28,6 @@ LOADERS.payroll = async () => {
   if (!last()) return;
   p.listQuery = Object.fromEntries(query);   // 屏幕上这张表是按什么条件查的，结算就按什么条件结
   p.list = sum.list || []; p.totals = sum.totals; p.opts = opts;
-  p.wholeMonth = sum.month;          // 区间正好是整月时的月份，导出文件名用它；跨月时为 null
   p.month = p.from.slice(0, 7);      // 结算记录 / 按裁床单看 / 计件明细 几页共用
 };
 LOADERS.settlements = async () => {
@@ -43,6 +42,12 @@ LOADERS.settlements = async () => {
 };
 
 /* ---- 页面渲染 ---- */
+// 工资页默认遮住姓名和手机，旁边有人时不露出来；点表头的眼睛切换。打印和导出始终是完整的
+const payName = (n) => (state.pay.show ? n : String(n || "").slice(0, 1) + "*".repeat(Math.max(1, String(n || "").length - 1)));
+const payTel = (t) => (!t ? "—" : state.pay.show ? t : String(t).replace(/^(.{3}).*(.{4})$/, "$1****$2"));
+const payEyeHtml = () => `姓名 <button class="eye-btn" onclick="A.payShow()" aria-pressed="${state.pay.show}" aria-label="${state.pay.show ? "遮住" : "显示"}姓名和手机">${icon(state.pay.show ? "eye" : "eyeOff")}</button>`;
+// 计件薪资从高到低 / 从低到高
+const paySort = (list) => list.slice().sort((a, b) => (state.pay.asc ? a.pieceWage - b.pieceWage : b.pieceWage - a.pieceWage));
 /* ---------- 薪资列表（仅管理员/主管可见） ----------
  * 一张表：一人一行。计件/已结/待结三个数都从打点记录现算，所以「已结 + 待结 = 计件」永远成立。 */
 function payFilterHtml() {
@@ -51,7 +56,7 @@ function payFilterHtml() {
   const sel = (id, options, val, key) => `<label class="field"><span>${esc(id[1])}</span>
     ${selectHtml("pf-" + id[0], options, val, `A.setPayFilter('${key}',this.value)`)}</label>`;
   const dirty = !!(p.userId || p.role || p.deptId || p.orderId || p.styleId)
-    || p.from !== monthStr() + "-01" || p.to !== monthEndStr();
+    || p.from !== payRange7().from || p.to !== payRange7().to;
   return `<section class="group"><div class="card"><div class="filters">
     ${sel(["user", "员工"], opt(o.users, (u) => [u.id, u.name]), p.userId, "userId")}
     <label class="field"><span>开始日期</span>${dateFieldHtml("pf-from", p.from, "A.setPayFilter('from',this.value)")}</label>
@@ -79,7 +84,7 @@ function vPayroll() {
   if (p.list === null) return head + skeletonHtml(5);
 
   // 这段时间一分钱没有、也一件没做的人不占行
-  const list = p.list.slice().sort((a, b) => b.pieceWage - a.pieceWage);
+  const list = paySort(p.list);
   const t = p.totals || { pieceWage: 0, settled: 0, unsettled: 0 };
   const pending = list.filter((it) => it.unsettled > 0);
   const sum = (k) => list.reduce((n, it) => n + (Number(it[k]) || 0), 0);
@@ -91,10 +96,10 @@ function vPayroll() {
   const row = (it, i) => `<tr>
     ${canSettle ? `<td>${it.unsettled ? `<input type="checkbox" class="cs-ck" ${
       picked.includes(it.userId) ? "checked" : ""} onchange="A.payPick('${it.userId}')"
-      aria-label="勾选 ${esc(it.name)}">` : ""}</td>` : ""}
+      aria-label="勾选 ${esc(payName(it.name))}">` : ""}</td>` : ""}
     <td class="num">${i + 1}</td>
-    <td>${esc(it.name)}</td>
-    <td class="num">${esc(it.phone || "—")}</td>
+    <td>${esc(payName(it.name))}</td>
+    <td class="num">${esc(payTel(it.phone))}</td>
     <td>${esc(it.roleLabel || "—")}</td>
     <td>${esc(it.deptName || "—")}</td>
     <td><span class="tag ${it.active ? "ok" : "off"}">${it.active ? "在职" : "离职"}</span></td>
@@ -111,8 +116,9 @@ function vPayroll() {
 
   const COLS = (canSettle ? [`<input type="checkbox" class="cs-ck" ${allPicked ? "checked" : ""} ${
     pending.length ? "" : "disabled"} onchange="A.payPickAll()" aria-label="全选待结算的人">`] : [])
-    .concat(["序号", "姓名", "手机", "岗位", "部门", "员工状态", "计件薪资(元)", "完成件数", "无单价件数",
-      "已结算(元)", "待结算(元)", "操作"].map(esc));
+    .concat(["序号", payEyeHtml(), "手机", "岗位", "部门", "员工状态",
+      `<button class="sort-btn" onclick="A.paySortBy()" aria-label="按计件薪资${p.asc ? "从高到低" : "从低到高"}排" data-dir="${p.asc ? "↑" : "↓"}">计件薪资(元)</button>`,
+      "完成工序数", "无单价工序数", "已结算(元)", "待结算(元)", "操作"]);
 
   return head + `
   <section class="group"><div class="sum-bar">
@@ -121,17 +127,14 @@ function vPayroll() {
     <div class="sum-item"><div class="sum-num num">${money(t.unsettled)}</div><div class="sum-label">待结算</div></div>
   </div></section>
 
-  <section class="group"><div class="btn-row" style="padding-left:0;padding-right:0">
-    ${canSettle && pending.length ? `<button class="btn block" onclick="A.settleAll()">${
-      picked.length ? `结算选中的 ${picked.length} 人` : `结算（${pending.length} 人待结）`}</button>` : ""}
-    <button class="btn ghost block" onclick="go('settlements')">结算记录</button>
-    ${payExportBtns(list.length, "desk-only")}
-    <button class="btn ghost block phone-only" onclick="A.payMore(${list.length})">打印 / 导出</button>
-  </div></section>
-
   <section class="group">
-    <div class="group-title">${esc(p.from)} ~ ${esc(p.to)}${list.length ? ` · ${list.length} 人` : ""}</div>
-    ${list.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl" data-card-cols="岗位,完成件数,计件薪资(元),待结算(元)">
+    <div class="tool-row"><span class="tool-t">${esc(p.from)} ~ ${esc(p.to)}${list.length ? ` · ${list.length} 人` : ""}</span>
+      ${payExportBtns(list.length, "desk-only")}
+      <button class="btn ghost phone-only" onclick="A.payMore(${list.length})">打印 / 导出</button>
+      <button class="btn ghost" onclick="go('settlements')">结算记录</button>
+      ${canSettle && pending.length ? `<button class="btn" onclick="A.settleAll()">${
+        picked.length ? `结算选中的 ${picked.length} 人` : `结算（${pending.length} 人待结）`}</button>` : ""}</div>
+    ${list.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl" data-card-cols="岗位,完成工序数,计件薪资(元),待结算(元)">
       <thead><tr>${COLS.map((c) => `<th>${c}</th>`).join("")}</tr></thead>
       <tbody>${list.map(row).join("")}</tbody>
       <tfoot><tr>
@@ -160,7 +163,7 @@ function vSettlements() {
     <label class="field wide"><span>快捷</span>
       <div class="seg">${SET_RANGES.map(([k, t]) => chip(k, t)).join("")}</div></label>
     <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
-      <button class="btn mini" onclick="A.reloadSettlements()">搜索</button>
+      <button class="btn ghost mini" onclick="A.reloadSettlements()">搜索</button>
       <button class="btn ghost mini" onclick="A.resetSetFilter()">重置</button></div></label>
   </div></div></section>`;
   if (rows === null) return head + skeletonHtml(3);
@@ -176,12 +179,12 @@ function vSettlements() {
 
   <section class="group">
     ${rows.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl">
-      <thead><tr>${COLS.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+      <thead><tr>${COLS.map((c) => `<th>${c === "姓名" ? payEyeHtml() : esc(c)}</th>`).join("")}</tr></thead>
       <tbody>${rows.map((r, i) => `<tr>
         <td class="num">${i + 1}</td>
         <td class="num">${esc(fmtDayTime(r.created_at))}</td>
-        <td>${esc(r.user_name || "已删除的员工")}</td>
-        <td class="num">${esc(r.user_phone || "—")}</td>
+        <td>${esc(r.user_name ? payName(r.user_name) : "已删除的员工")}</td>
+        <td class="num">${esc(payTel(r.user_phone))}</td>
         <td class="num">${esc(period(r, "from"))}</td>
         <td class="num">${esc(period(r, "to"))}</td>
         <td class="num">${money(r.amount)}</td>
@@ -203,8 +206,8 @@ function vSettlements() {
 
 // 页面上这张表的行（已按计件工资排好序），打印和导出共用
 function paySummaryRows() {
-  const list = (state.pay.list || []).slice().sort((a, b) => b.pieceWage - a.pieceWage);
-  const head = ["序号", "姓名", "手机", "岗位", "部门", "员工状态", "计件薪资", "完成件数", "无单价件数",
+  const list = paySort(state.pay.list || []);
+  const head = ["序号", "姓名", "手机", "岗位", "部门", "员工状态", "计件薪资", "完成工序数", "无单价工序数",
     "已结算", "待结算"];
   const body = list.map((it, i) => [i + 1, it.name, it.phone || "", it.roleLabel || "", it.deptName || "",
     it.active ? "在职" : "离职", csvMoney(it.pieceWage), Number(it.doneQty) || 0, Number(it.noPriceQty) || 0,
@@ -216,8 +219,14 @@ function paySummaryRows() {
   return { head, body, total, count: list.length };
 }
 
-// 文件名带上实际筛的区间（整月就写月份，否则写起止）和其它筛选条件，免得只导一个部门却当成全厂的
-const payCsvName = (what) => [what, state.pay.wholeMonth || state.pay.from + "至" + state.pay.to, payWhoText(), payScopeText()]
+// 文件名带上实际筛的区间（整月就写月份，否则写起止）和其它筛选条件，免得只导一个部门却当成全厂的。
+// 「薪资明细」页有自己的一套筛选，写那一页的人和条件
+const payRangeText = (from, to) => {
+  const [y, m] = from.split("-").map(Number);
+  return from.endsWith("-01") && to === from.slice(0, 8) + new Date(y, m, 0).getDate() ? from.slice(0, 7) : from + "至" + to;
+};
+const payCsvName = (what) => [what, payRangeText(state.pay.from, state.pay.to),
+  ...(route.v === "payflow" ? [state.rep.userId && state.rep.userName, flowScopeText()] : [payWhoText(), payScopeText()])]
   .filter(Boolean).join("_") + ".csv";
 // 筛了床次/款式时说清楚，结算只结筛出来的这部分
 const payScopeText = () => {
@@ -240,12 +249,16 @@ const paySettle = (who) => run(async () => {
   return r;
 }).then((r) => { if (r) toast(`已结算 ${money(r.total)}`); return r; });
 // 三个要等接口的导出共用：连点只跑一次，失败给提示
+// 在「薪资明细」页里点的，按那一页自己的筛选来
+const payPageQuery = () => (route.v === "payflow" ? flowQuery() : payQuery());
 const payExport = (path, fn) => guard("payExport", async () => {
-  try { fn(await api("GET", `${path}?${payQuery()}${path === "/payroll/details" ? "&all=1" : ""}`)); }
+  try { fn(await api("GET", `${path}?${payPageQuery()}${path === "/payroll/details" ? "&all=1" : ""}`)); }
   catch (e) { toast((e && e.error) || "导出失败"); }
 });
 
 Object.assign(A, {
+  payShow() { state.pay.show = !state.pay.show; render(); },
+  paySortBy() { state.pay.asc = !state.pay.asc; render(); },
   payMore(n) { modal({ title: "打印 / 导出", html: `<div class="btn-stack">${payExportBtns(n, "")}</div>`, cancelOnly: true }); },
   // 打印汇总：数据已经在 state 里，不用 await —— 跨过 await 就不再算用户手势，
   // Safari 会把 print() 当成自动打印拦掉（跟 cut_print.js 里同一个坑）
@@ -358,26 +371,29 @@ Object.assign(A, {
     p.month = p.from.slice(0, 7);
     // 薪资四页共用这个区间：改了就把各自的缓存清掉，当前停在哪页就重拉哪页
     p.editing = ""; p.list = null; p.picked = [];
-    Object.assign(state.rep, { orders: null, detail: null, emp: null });
+    Object.assign(state.rep, { orders: null, detail: null, emp: null, beds: null });
     render();
     loadView(route.v).then(render).catch((e) => { render(); toast((e && e.error) || "加载失败"); });
   },
   resetPayFilter() {
     Object.assign(state.pay, { userId: "", role: "", deptId: "", orderId: "", styleId: "",
-      from: monthStr() + "-01", to: monthEndStr(), month: monthStr(), editing: "", list: null, picked: [] });
-    Object.assign(state.rep, { orders: null, detail: null, emp: null });
+      ...payRange7(), month: payRange7().from.slice(0, 7), editing: "", list: null, picked: [] });
+    Object.assign(state.rep, { orders: null, detail: null, emp: null, beds: null });
     render();
     loadView(route.v).then(render).catch((e) => { render(); toast((e && e.error) || "加载失败"); });
   },
-  // 单人工资条：拉他这段时间的打点，按工序合并后打一张条
+  // 单人工资条：拉他这段时间的打点，按工序合并后打一张条。人的资料从打点里拿，哪一页都能打
   async payPrintOne(userId) {
-    const it = (state.pay.list || []).find((x) => x.userId === userId);
-    if (!it) return;
-    const q = payQuery(); q.set("userId", userId);
+    const u = ((state.pay.opts || {}).users || []).concat(state.pay.list || [], state.rep.emp || []).find((x) => (x.userId || x.id) === userId) || {};
+    const q = payPageQuery(); q.set("userId", userId);
     let d;
     try {
       d = await api("GET", `/payroll/details?all=1&${q}`);
     } catch (e) { return toast((e && e.error) || "取数据失败"); }
+    if (!d.rows.length) return toast("这段时间没有打点记录");
+    const it = Object.assign({ name: d.rows[0].user_name, roleLabel: u.roleLabel, deptName: u.deptName,
+      doneQty: d.rows.reduce((n, r) => n + Number(r.qty), 0) }, d.sum);
+    const only = route.v === "payflow" ? flowScopeText() : payScopeText();
     const by = new Map();
     for (const r of d.rows) {
       const k = r.process_name || "自由打点";
@@ -392,7 +408,7 @@ Object.assign(A, {
     $("print-root").innerHTML = `<div class="rp">
       <h1 class="rp-title">${esc(COMPANY_NAME)} · 工资条</h1>
       <div class="rp-sub">${esc(it.name)}${it.roleLabel ? " · " + esc(it.roleLabel) : ""}${
-        it.deptName ? " · " + esc(it.deptName) : ""} · ${esc(state.pay.from)} ~ ${esc(state.pay.to)}${payScopeText() ? " · 只含" + esc(payScopeText()) : ""}</div>
+        it.deptName ? " · " + esc(it.deptName) : ""} · ${esc(state.pay.from)} ~ ${esc(state.pay.to)}${only ? " · 只含" + esc(only) : ""}</div>
       <table class="rp-tbl">
         <thead><tr><th>工序</th><th class="num">件数</th><th class="num">金额(元)</th></tr></thead>
         <tbody>${rows.map((g) => `<tr><td>${esc(g.proc)}</td>

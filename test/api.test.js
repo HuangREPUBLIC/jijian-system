@@ -76,6 +76,15 @@ async function call(method, path, token, body) {
   ok((await call("POST", `/styles/${s1.j.style.id}/copy`, aT, { code: "" })).status === 400, "不填新款号不让复制");
   ok((await call("POST", `/styles/${s1.j.style.id}/copy`, wT, { code: "FA9999-X" })).status === 403, "计件工不能复制款式");
   ok((await call("POST", "/styles/不存在的款/copy", aT, { code: "FA9999-Y" })).status === 404, "复制不存在的款返回404");
+  const cp2 = await call("POST", `/styles/${s1.j.style.id}/copy`, aT, { code: "FA9999-C2", name: "", size: "S,M", customer: "", images: ["data:image/png;base64,AA"] });
+  ok(cp2.status === 200 && cp2.j.style.name === "" && cp2.j.style.size === "S,M" && cp2.j.style.customer === null && cp2.j.style.image_count === 1,
+    "复制时改过的尺码、客户、图片按改过的存，款名可以空着");
+  await call("DELETE", `/styles/${cp2.j.style.id}`, aT);
+  const noName = await call("POST", "/styles", aT, { code: "NONAME-1" });
+  ok(noName.status === 200 && noName.j.style.name === "", "款名不是必填");
+  ok((await call("POST", "/styles", aT, { name: "只有款名" })).status === 400, "款号必填");
+  ok((await call("PATCH", `/styles/${noName.j.style.id}`, aT, { code: " " })).status === 400, "款号不能改成空的");
+  await call("DELETE", `/styles/${noName.j.style.id}`, aT);
   await call("DELETE", `/styles/${cp.j.style.id}`, aT);
 
   // —— 款式备注 ——
@@ -346,7 +355,15 @@ async function call(method, path, token, body) {
   ok(uWithDept.deptName === "惠锦一厂", "员工列表带出部门名");
   ok((await call("GET", "/depts", aT)).j.depts[0].userCount === 1, "部门列表带出人数");
   ok((await call("PATCH", `/depts/${dept.j.dept.id}`, aT, { name: "惠锦二厂" })).status === 200, "部门改名");
-  ok((await call("DELETE", `/depts/${dept.j.dept.id}`, aT)).status === 200, "删部门");
+  const top = dept.j.dept.id, sub = (await call("POST", "/depts", aT, { name: "车间一组", parentId: top, sort: 5 })).j.dept.id;
+  const subRow = (await call("GET", "/depts", aT)).j.depts.find((d) => d.id === sub);
+  ok(subRow.parent_id === top && subRow.sort === 5, "部门带上级和排序");
+  ok((await call("PATCH", "/depts/" + top, aT, { name: "惠锦二厂", parentId: sub })).status === 400, "上级不能选自己的下级");
+  ok((await call("PATCH", "/depts/" + sub, aT, { name: "车间二组" })).status === 200
+    && (await call("GET", "/depts", aT)).j.depts.find((d) => d.id === sub).parent_id === top, "只改名字时上级不会丢");
+  ok((await call("DELETE", "/depts/" + top, aT)).status === 400, "还有下级的部门不能删");
+  await call("DELETE", "/depts/" + sub, aT);
+  ok((await call("DELETE", `/depts/${top}`, aT)).status === 200, "删部门");
   ok((await call("GET", "/users", aT)).j.users.find(u => u.id === huanId).deptId === null,
     "删部门不删人，人身上的部门置空");
 
@@ -458,6 +475,7 @@ async function call(method, path, token, body) {
   ok((await call("GET", "/operations?scene=staff", aT)).j.total < opLog.j.total, "筛完比全部少");
   ok((await call("GET", `/operations?kw=${encodeURIComponent("新增岗位")}`, aT)).j.logs
     .every(l => l.action.includes("新增岗位")), "按关键词筛内容");
+  ok((await call("GET", `/operations?type=${encodeURIComponent("修改款式")}`, aT)).j.logs.every(l => l.typeName === "修改款式"), "按操作类型筛");
   ok((await call("GET", "/operations?from=2020-01-01&to=2020-01-02", aT)).j.total === 0, "按时间筛，区间外一条都没有");
   ok((await call("GET", "/operations?page=99", aT)).j.logs.length === 0, "翻到没有的页是空列表，不报错");
   ok((await call("GET", "/operations", wT)).status === 403, "计件工看不了操作记录");

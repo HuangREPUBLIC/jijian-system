@@ -12,6 +12,8 @@ const todayStr = () => cnDay();
 const monthStr = () => todayStr().slice(0, 7);
 // 往前推 n 天的日期字符串（含今天，所以 7 天是今天往前数第 7 天）
 const daysAgoStr = (n) => cnDay(Date.now() - (n - 1) * 86400000);
+// 薪资几页默认看近 7 天：7 天前到今天
+const payRange7 = () => ({ from: daysAgoStr(8), to: todayStr() });
 // 日期字符串 2026-08-15 -> 2026年8月15日
 function fmtDate(v) {
   const m = String(v || "").match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
@@ -32,11 +34,11 @@ const num = n => Math.round(Number(n || 0) * 100) / 100;
 // 所以补转一遍；处理函数里 decodeURIComponent 还原
 const jsArg = v => encodeURIComponent(String(v == null ? "" : v)).replace(/[!'()*]/g, c => "%" + c.charCodeAt(0).toString(16).toUpperCase());
 const pctText = p => (p === null || p === undefined) ? "" : Math.round(p * 1000) / 10 + "%";
-// 金额：千分位 + 固定两位小数（¥12,345.60）。工资单上 1234.5 和 12345 并排时，没有千分位一眼看不出差了十倍
+// 金额：千分位，到厘（¥12,345.60、¥36.855）。工价常有三位小数，只留两位的话几条加起来对不上合计
 function money(n) {
-  const v = Math.round(Number(n || 0) * 100) / 100;
-  try { return "¥" + v.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
-  catch (e) { return "¥" + v.toFixed(2); }
+  const v = Math.round(Number(n || 0) * 1000) / 1000;
+  try { return "¥" + v.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 3 }); }
+  catch (e) { return "¥" + v.toFixed(3); }
 }
 // 单价最多 4 位小数（0.1176 不能显示成 0.12）；后端把藏起来的工价发成 null，显示「—」
 const price4 = (v) => Math.round((Number(v) || 0) * 10000) / 10000;
@@ -199,7 +201,7 @@ function downloadCsv(filename, rows) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 // 导出用的金额：两位小数的裸数字
-const csvMoney = (v) => (Math.round((Number(v) || 0) * 100) / 100).toFixed(2);
+const csvMoney = (v) => (Math.round((Number(v) || 0) * 1000) / 1000).toFixed(3);
 
 /* ---------- 打印纸张 ----------
  * @page 的尺寸不能用 CSS 变量、也没法靠 class 切换，只能在打印前把这段样式整个换掉。

@@ -1,6 +1,6 @@
 "use strict";
 // 三张薪资报表：按裁床单看（每张单发了多少钱）、计件薪资明细（一个员工一行）、
-// 打点明细（一条打点一行，从前两页点进来）。
+// 薪资明细（一个人按裁床 / 按工序看，从前两页点进来）。
 // 日期区间跟「薪资列表」共用 state.pay.from/to，几个页面来回跳不会各记各的区间。
 
 /* ---- 进页面前拉数据 ---- */
@@ -20,15 +20,31 @@ LOADERS.paydetail = async () => {
   state.rep.emp = sum.list || [];
   state.rep.empTotals = sum.totals || null;
 };
-LOADERS.payflow = async () => {
+const flowQuery = () => {
+  const r = state.rep, q = new URLSearchParams({ from: state.pay.from, to: state.pay.to });
+  // 状态和工序框只在「按工序」里有，在「按裁床」里打印导出时不能带着看不见的条件
+  const more = flowByBed() ? {} : { status: r.status, kw: r.kw.trim() };
+  const one = { ...more, orderId: route.id, userId: r.userId, styleId: r.styleId, bedKw: r.flowBed.trim(), styleKw: r.flowStyle.trim() };
+  Object.keys(one).forEach((k) => { if (one[k]) q.set(k, one[k]); });
+  return q;
+};
+const flowScopeText = () => {
   const r = state.rep;
-  const q = new URLSearchParams({ from: state.pay.from, to: state.pay.to, page: r.page });
-  if (route.id) q.set("orderId", route.id);
-  if (r.userId) q.set("userId", r.userId);
-  if (r.styleId) q.set("styleId", r.styleId);
-  if (r.status) q.set("status", r.status);
-  if (r.kw.trim()) q.set("kw", r.kw.trim());
-  const last = newest("payflow"), d = await api("GET", "/payroll/details?" + q.toString());
+  return [route.id && "这张裁床单", r.flowStyle && "款式 " + r.flowStyle, r.flowBed && "床次 " + r.flowBed, r.styleId && "款式 " + payStyleName(r.styleId),
+    ...(flowByBed() ? [] : [r.status && PAY_STATUS.find((x) => x[0] === r.status)[1], r.kw])].filter(Boolean).join("、");
+};
+// 看某个人时才有「按裁床」；没指定人，就是一条条的打点
+const flowByBed = () => !!state.rep.userId && !route.id && state.rep.tab === "bed";
+LOADERS.payflow = async () => {
+  const r = state.rep, last = newest("payflow"), q = flowQuery();
+  if (flowByBed()) {
+    const d = await api("GET", "/payroll/by-order?" + q);
+    if (last()) r.beds = d.orders || [];
+    return;
+  }
+  q.set("page", r.page);
+  if (r.merge) q.set("merge", "1");
+  const d = await api("GET", "/payroll/details?" + q);
   if (last()) r.detail = d;   // 晚到的不要，不然会把上一个人的工资挂到这个人名下
 };
 
@@ -55,7 +71,7 @@ function vPayBed() {
         onchange="A.applyPbFilter()"></label>
     ${payRangeFieldsHtml("pb")}
     <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
-      <button class="btn mini" onclick="A.applyPbFilter()">搜索</button>
+      <button class="btn ghost mini" onclick="A.applyPbFilter()">搜索</button>
       <button class="btn ghost mini" onclick="A.resetPbFilter()">重置</button></div></label>
   </div></div></section>`;
   const list = r.orders;
@@ -85,14 +101,14 @@ function vPayBed() {
         <td class="num">${money(o.unsettled)}</td>
         <td class="num">${num(o.totalQty || o.qty)}</td>
         <td class="pay-ops">
-          <button class="act-btn ghost" onclick="go('payflow','${o.orderId || "none"}')">查看明细</button>
+          <button class="act-btn ghost" onclick="A.payFlowBed('${o.orderId || "none"}')">查看明细</button>
         </td></tr>`).join("")}</tbody>
       <tfoot><tr>
         <th colspan="6">合计 ${list.length} 张</th>
         <th class="num">${money(sum("pieceWage"))}</th>
         <th class="num">${money(sum("settled"))}</th>
         <th class="num">${money(sum("unsettled"))}</th>
-        <th class="num">${num(sum("qty"))}</th>
+        <th class="num">${num(list.reduce((n, o) => n + (Number(o.totalQty || o.qty) || 0), 0))}</th>
         <th></th></tr></tfoot>
     </table></div></div>`
     : `<div class="card">${emptyHtml("这段时间还没有计件工资", "payroll")}</div>`}
@@ -110,7 +126,7 @@ function vPayDetail() {
         onchange="A.applyPeKw(this.value)"></label>
     ${payRangeFieldsHtml("pe")}
     <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
-      <button class="btn mini" onclick="A.applyPeKw()">搜索</button>
+      <button class="btn ghost mini" onclick="A.applyPeKw()">搜索</button>
       <button class="btn ghost mini" onclick="A.resetPeFilter()">重置</button></div></label>
   </div></div></section>`;
   if (r.emp === null) return head + skeletonHtml(5);
@@ -119,24 +135,24 @@ function vPayDetail() {
     .sort((a, b) => b.pieceWage - a.pieceWage);
   const t = r.empTotals || { pieceWage: 0, settled: 0, unsettled: 0 };
   const sum = (k) => list.reduce((n, x) => n + (Number(x[k]) || 0), 0);
-  const COLS = ["序号", "员工", "状态", "入职时间", "手机号", "累计完成件数", "无单价件数", "薪资(元)", "操作"];
+  const COLS = ["序号", "员工", "状态", "入职时间", "手机号", "累计完成工序数", "无单价工序数", "薪资(元)", "操作"];
   return head + `
   <section class="group"><div class="ov-card">
     <div class="ov-label">总薪资</div>
     <div class="ov-value num">${money(t.pieceWage)}</div>
-    <div class="ov-sub">累计完成件数 ${num(sum("doneQty"))} · 无单价件数 ${num(sum("noPriceQty"))}
+    <div class="ov-sub">累计完成工序数 ${num(sum("doneQty"))} · 无单价工序数 ${num(sum("noPriceQty"))}
       · 已结算 ${money(t.settled)} · 待结算 ${money(t.unsettled)}</div>
   </div></section>
 
   <section class="group">
-    ${list.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl" data-card-cols="手机号,累计完成件数,无单价件数,薪资(元)">
-      <thead><tr>${COLS.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+    ${list.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl" data-card-cols="手机号,累计完成工序数,无单价工序数,薪资(元)">
+      <thead><tr>${COLS.map((c) => `<th>${c === "员工" ? payEyeHtml().replace("姓名", "员工") : esc(c)}</th>`).join("")}</tr></thead>
       <tbody>${list.map((x, i) => `<tr>
         <td class="num">${i + 1}</td>
-        <td>${esc(x.name)}</td>
+        <td>${esc(payName(x.name))}</td>
         <td><span class="tag ${x.active ? "ok" : "off"}">${x.active ? "在职" : "离职"}</span></td>
         <td class="num">${esc(x.joinedAt ? fmtDayTime(x.joinedAt) : "—")}</td>
-        <td class="num">${esc(x.phone || "—")}</td>
+        <td class="num">${esc(payTel(x.phone))}</td>
         <td class="num">${num(x.doneQty)}</td>
         <td class="num ${x.noPriceQty ? "warn-n" : ""}">${num(x.noPriceQty)}</td>
         <td class="num">${money(x.pieceWage)}</td>
@@ -154,72 +170,77 @@ function vPayDetail() {
   </section>`;
 }
 
-/* ---------- 打点明细：一条打点一行 ----------
- * 从「计件薪资明细」或「按裁床单查看」点进来。route.id 是裁床单 id（none = 自由打点），不带就是全部。 */
+/* ---------- 薪资明细 ----------
+ * 看某个人：按裁床（每张单给他多少钱）/ 按工序（一条打点一行，可以合并）。
+ * 从「按裁床单查看」点进来没有指定人，只看这张单的打点。route.id 是裁床单 id（none = 自由打点）。 */
 const PAY_STATUS = [["", "全部"], ["unsettled", "待结算"], ["settled", "已结算"]];
 function vPayFlow() {
   if (!isManager()) return `<div class="card"><div class="empty">仅管理员或主管可访问</div></div>`;
-  const r = state.rep;
-  const head = listBarHtml({ search: { id: "pd-kw", value: r.kw, ph: "搜姓名 / 款号 / 工序 / 制单号 / 菲票号", handler: "A.setPdKw" } })
-    + `<section class="group"><div class="card"><div class="filters">
+  const r = state.rep, byBed = flowByBed(), d = byBed ? r.beds : r.detail;
+  const box = (id, label, k, ph) => `<label class="field"><span>${label}</span>
+    <input class="in" id="${id}" value="${esc(r[k])}" placeholder="${ph}" onchange="A.setFlow('${k}',this.value)"></label>`;
+  const head = `<section class="group"><div class="card">
+    <div class="flow-head"><b>${r.userId ? esc(r.userName || "这名员工") : route.id ? "这张裁床单的打点" : "全部打点"}</b>
+      ${r.userId ? `<div class="seg"><button class="${byBed ? "on" : ""}" onclick="A.flowTab('bed')">按裁床查看</button>
+        <button class="${byBed ? "" : "on"}" onclick="A.flowTab('proc')">按工序查看</button></div>` : ""}
+      <div class="flow-acts">
+        ${route.id ? `<button class="btn ghost mini" onclick="A.flowAll()">看全部裁床单</button>` : ""}
+        ${r.styleId ? `<button class="btn ghost mini" onclick="A.setFlow('styleId','')">只含 ${esc(payStyleName(r.styleId))} ×</button>` : ""}
+        ${r.userId ? `<button class="btn ghost mini" onclick="A.payPrintOne('${r.userId}')">打印</button>` : ""}
+        <button class="btn ghost mini" onclick="A.payExportDetail()">导出</button></div></div>
+    <div class="filters">
+      ${route.id ? "" : box("pd-style", "款式", "flowStyle", "款号、款名") + box("pd-bed", "床次", "flowBed", "床次、制单号")}
       ${payRangeFieldsHtml("pd")}
-      <label class="field"><span>状态</span>${selectHtml("pd-status", PAY_STATUS, r.status, "A.setPdStatus(this.value)")}</label>
-      ${route.id ? `<label class="field"><span>范围</span>
-        <button class="btn ghost mini block" onclick="go('payflow')">这张裁床单 · 点此看全部</button></label>` : ""}
-      ${r.userId ? `<label class="field"><span>员工</span>
-        <button class="btn ghost mini block" onclick="A.clearPdUser()">${esc(payUserName(r.userId))} · 点此看全部</button></label>` : ""}
-      ${r.styleId ? `<label class="field"><span>款式</span>
-        <button class="btn ghost mini block" onclick="A.clearPdStyle()">${esc(payStyleName(r.styleId))} · 点此看全部</button></label>` : ""}
+      ${byBed ? "" : box("pd-kw", "工序 / 菲票", "kw", "工序、菲票编号")
+        + `<label class="field"><span>状态</span>${selectHtml("pd-status", PAY_STATUS, r.status, "A.setFlow('status',this.value)")}</label>
+        <label class="field"><span>是否合并</span><span class="chkline"><input type="checkbox" ${r.merge ? "checked" : ""} onchange="A.setFlow('merge',this.checked)"><span>同一工序合成一行</span></span></label>`}
     </div></div></section>`;
-
-  const d = r.detail;
   if (d === null) return head + skeletonHtml(5);
-  const pages = Math.max(1, Math.ceil(d.total / (d.pageSize || 50)));
-  return head + `
-  <section class="group"><div class="sum-bar">
-    <div class="sum-item"><div class="sum-num num">${money(d.sum.pieceWage)}</div><div class="sum-label">计件合计</div></div>
-    <div class="sum-item"><div class="sum-num num">${money(d.sum.settled)}</div><div class="sum-label">已结算</div></div>
-    <div class="sum-item"><div class="sum-num num">${money(d.sum.unsettled)}</div><div class="sum-label">待结算</div></div>
-  </div></section>
+  const sum = byBed ? ["pieceWage", "settled", "unsettled", "noPriceQty"].reduce((o, k) => Object.assign(o, { [k]: d.reduce((n, x) => n + x[k], 0) }), {}) : d.sum;
+  const item = (v, k) => `<div class="sum-item"><div class="sum-num num">${v}</div><div class="sum-label">${k}</div></div>`;
+  return head + `<section class="group"><div class="sum-bar four">${item(money(sum.pieceWage), "累计金额")}${item(money(sum.settled), "已结算")}
+      ${item(money(sum.unsettled), "待结算")}${item(num(sum.noPriceQty), "无单价工序数")}</div></section>
+    <section class="group">${byBed ? flowBedsHtml(d) : flowRowsHtml(d)}</section>`;
+}
 
-  <section class="group">
-    ${d.rows.length ? `<div class="card"><div class="tbl-wrap"><table class="tbl pay-tbl">
-      <thead><tr>${["序号", "时间", "员工", "工序", "款号", "床次", "扎号", "菲票号", "颜色/尺码",
-    "件数", "单价", "金额(元)", "状态"].map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
-      <tbody>${d.rows.map((x, i) => `<tr>
-        <td class="num">${(d.page - 1) * (d.pageSize || 50) + i + 1}</td>
-        <td class="num">${esc(fmtDayTime(x.created_at))}</td>
-        <td>${esc(x.user_name || "—")}</td>
-        <td>${esc(x.process_name || "自由打点")}</td>
-        <td>${esc(x.style_code || "—")}</td>
-        <td class="num">${esc(String(x.bed_no || "—"))}</td>
-        <td class="num">${esc(String(x.bundle_no || "—"))}</td>
-        <td class="num">${esc(String(x.ticket_no || "—"))}</td>
-        <td>${esc([x.color, x.size].filter(Boolean).join(" / ") || "—")}</td>
-        <td class="num">${num(x.qty)}</td>
-        <td class="num">${priceText(x.price)}</td>
-        <td class="num">${money(x.amount)}</td>
-        <td><span class="tag ${x.settled ? "ok" : "warn"}">${x.settled ? "已结算" : "待结算"}</span></td>
-      </tr>`).join("")}</tbody>
-    </table></div></div>`
-    : `<div class="card">${emptyHtml(r.kw || r.status ? "没有匹配的明细" : "这段时间还没有打点明细", "payroll")}</div>`}
-    ${pagerHtml(d.total, d.page, pages, "A.setPdPage")}
-  </section>`;
+function flowBedsHtml(list) {
+  if (!list.length) return `<div class="card">${emptyHtml("这段时间还没有计件工资", "payroll")}</div>`;
+  return `<div class="card"><div class="tbl-wrap"><table class="tbl cv-tbl">
+    <thead><tr><th class="num">序号</th><th>款号</th><th class="num">床次</th><th>制单号</th><th>裁床日期</th><th class="num">计件薪资合计</th><th class="num">已结算</th><th class="num">待结算</th>
+      <th class="num">裁床数</th><th class="num">累计工序数</th><th class="num">无单价工序数</th><th>操作</th></tr></thead>
+    <tbody>${list.map((o, i) => `<tr><td class="num">${i + 1}</td><td>${o.orderId ? esc(o.styleCode || o.styleName || "—") : "自由打点"}</td><td class="num">${esc(String(o.bedNo || "—"))}</td>
+      <td>${esc(o.docNo || "—")}</td><td>${esc(o.cutDate || "—")}</td><td class="num"><b>${money(o.pieceWage)}</b></td><td class="num">${money(o.settled)}</td><td class="num">${money(o.unsettled)}</td>
+      <td class="num">${o.orderId ? num(o.totalQty) : "—"}</td><td class="num">${num(o.qty)}</td><td class="num ${o.noPriceQty ? "warn-n" : ""}">${num(o.noPriceQty)}</td>
+      <td class="pay-ops"><button class="act-btn" onclick="A.flowOrder('${o.orderId || "none"}')">查看详情</button></td></tr>`).join("")}</tbody></table></div></div>`;
+}
+
+function flowRowsHtml(d) {
+  const r = state.rep, size = d.pageSize || 50, one = !!r.userId, all = !r.merge;
+  if (!d.rows.length) return `<div class="card">${emptyHtml(flowScopeText() ? "没有匹配的明细" : "这段时间还没有打点明细", "payroll")}</div>`;
+  const cols = [["序号", 1], ...(one ? [] : [["员工"]]), ["工序"], ["状态"], ["款号"], ["款名"],
+    ...(all ? [["制单号"], ["床次", 1], ["菲票编号", 1], ["颜色"], ["尺码"]] : [["扫菲次数", 1]]), ["单价", 1], ...(all ? [["本扎件数", 1]] : []), ["计菲件数", 1], ["金额", 1],
+    ...(all ? [["扫菲时间"], ["扎号", 1]] : [])];
+  const row = (x, i) => [(d.page - 1) * size + i + 1, ...(one ? [] : [esc(payName(x.user_name))]), esc(x.process_name || "自由打点"),
+    `<span class="tag ${x.settled ? "ok" : "warn"}">${x.settled ? "已结算" : "待结算"}</span>`, esc(x.style_code || "—"), esc(x.style_name || "—"),
+    ...(all ? [esc(x.doc_no || "—"), esc(String(x.bed_no || "—")), esc(String(x.ticket_no || "—")), esc(x.color || "—"), esc(x.size || "—")] : [num(x.records)]),
+    `<span class="${x.price ? "" : "warn-n"}">${priceText(x.price)}</span>`, ...(all ? [x.bundle_qty ? num(x.bundle_qty) : "—"] : []), num(x.qty), money(x.amount),
+    ...(all ? [esc(fmtDayTime(x.created_at)), esc(String(x.bundle_no || "—"))] : [])];
+  return `<div class="card"><div class="tbl-wrap"><table class="tbl cv-tbl flow-tbl">
+      <thead><tr>${cols.map(([t, n]) => `<th class="${n ? "num" : ""}">${t}</th>`).join("")}</tr></thead>
+      <tbody>${d.rows.map((x, i) => `<tr>${row(x, i).map((v, c) => `<td class="${cols[c][1] ? "num" : ""}">${v}</td>`).join("")}</tr>`).join("")}</tbody></table></div></div>
+    ${pagerHtml(d.total, d.page, Math.max(1, Math.ceil(d.total / size)), "A.setPdPage")}`;
 }
 
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
 async function reloadDetail() {
-  state.rep.detail = null; render();
+  state.rep.detail = state.rep.beds = null; render();
   await loadView("payflow").then(render).catch((e) => { render(); toast((e && e.error) || "加载失败"); });
 }
-const payUserName = (id) => {
-  const u = ((state.pay.opts || {}).users || []).find((x) => x.id === id);
-  return u ? u.name : "指定员工";
-};
 const payStyleName = (id) => {
   const s = ((state.pay.opts || {}).styles || []).find((x) => x.id === id);
   return s ? s.code || s.name : "指定款式";
 };
+const FLOW_CLEAR = { userId: "", userName: "", styleId: "", flowStyle: "", flowBed: "", kw: "", status: "", merge: false, page: 1, detail: null, beds: null };
 Object.assign(A, {
   // 按裁床单查看的两个筛选框
   applyPbFilter() {
@@ -239,8 +260,8 @@ Object.assign(A, {
   },
   resetPeFilter() {
     // 区间是几个薪资页共用的，改了就把各页的旧数据一起清掉（跟 setPayFilter 一样）
-    Object.assign(state.rep, { empKw: "", emp: null, orders: null, detail: null });
-    Object.assign(state.pay, { from: monthStr() + "-01", to: monthEndStr(), month: monthStr(), list: null, picked: [] });
+    Object.assign(state.rep, { empKw: "", emp: null, orders: null, detail: null, beds: null });
+    Object.assign(state.pay, { ...payRange7(), month: payRange7().from.slice(0, 7), list: null, picked: [] });
     render();
     loadView("paydetail").then(render).catch((e) => { render(); toast((e && e.error) || "加载失败"); });
   },
@@ -248,12 +269,15 @@ Object.assign(A, {
   payFlowOf(userId) {
     // 薪资列表筛了床次/款式，明细也只看这些，不然跟点的那一行对不上
     const p = route.v === "payroll" ? state.pay : {};
-    Object.assign(state.rep, { userId, styleId: p.styleId || "", page: 1, detail: null, kw: "", status: "" });
+    const who = (state.pay.list || []).concat(state.rep.emp || []).find((x) => x.userId === userId) || {};
+    Object.assign(state.rep, FLOW_CLEAR, { userId, userName: who.name || "", styleId: p.styleId || "", tab: p.orderId ? "proc" : "bed" });
     go("payflow", p.orderId || null);
   },
-  clearPdUser() { state.rep.userId = ""; state.rep.page = 1; reloadDetail(); },
-  clearPdStyle() { state.rep.styleId = ""; state.rep.page = 1; reloadDetail(); },
-  setPdStatus(v) { state.rep.status = v; state.rep.page = 1; reloadDetail(); },
-  setPdKw: debouncedSearch("_pdT", "pd-kw", 300, (v) => { state.rep.kw = v; state.rep.page = 1; }, () => loadView("payflow")),
+  // 从「按裁床单查看」进来：看这张单所有人的打点，不能还带着上次看的那个人
+  payFlowBed(orderId) { Object.assign(state.rep, FLOW_CLEAR); go("payflow", orderId); },
+  flowTab(k) { Object.assign(state.rep, { tab: k, page: 1 }); if (route.id) go("payflow"); else reloadDetail(); },
+  flowOrder(orderId) { Object.assign(state.rep, { tab: "proc", page: 1 }); go("payflow", orderId); },
+  flowAll() { state.rep.page = 1; go("payflow"); },
+  setFlow(k, v) { state.rep[k] = v; state.rep.page = 1; reloadDetail(); },
   setPdPage(n) { state.rep.page = Math.max(1, n); reloadDetail(); window.scrollTo(0, 0); }
 });

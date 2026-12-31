@@ -456,6 +456,8 @@ async function init() {
   await addCol("jj_scan_records", "order_process_id", "order_process_id VARCHAR(64)");
   await addCol("jj_scan_records", "unit_price", "unit_price DOUBLE");
 
+  // 2h2. 改菲时写的备注
+  await addCol("jj_scan_records", "note", "note VARCHAR(255)");
   // 2k. 打点记录挂到结算单上（NULL = 还没结算）
   await addCol("jj_scan_records", "settle_id", "settle_id VARCHAR(64)");
   // 2k2. 哪个工序模板是默认的（「选择模板」时排在最前面并预选中）
@@ -465,6 +467,10 @@ async function init() {
   await addCol("jj_wage_settlements", "period_to", "period_to VARCHAR(16)");
   // 2m. 员工归属部门
   await addCol("users", "dept_id", "dept_id VARCHAR(64)");
+  await addCol("users", "gender", "gender VARCHAR(4)");
+  // 2m2. 部门的上级和排序（排序小的在前）
+  await addCol("jj_depts", "parent_id", "parent_id VARCHAR(64)");
+  await addCol("jj_depts", "sort", "sort INT NOT NULL DEFAULT 0");
   // 2n. 操作记录分场景（老记录 scene 为空，列表里显示成「其他」）
   await addCol("jj_operation_log", "scene", "scene VARCHAR(32)");
 
@@ -474,6 +480,13 @@ async function init() {
   await addCol("jj_cut_order_processes", "daily_quota", "daily_quota DOUBLE");
   // 款式里去掉、但有人打过点的工序：记录要留着算工资，工序本身停用（不能再打点、不计进度）
   await addCol("jj_cut_order_processes", "deleted", "deleted TINYINT NOT NULL DEFAULT 0");
+
+  // 2o. 裁床表的行列：一行一层、一格一扎。row_no/col_no 是这扎在表里的位置，grid 存行列本身
+  // （空着的行列也要能还原）；老单这几列为空，读的时候由 cutting.gridOf 排回去。pot_no 是锅号
+  await addCol("jj_cut_bundles", "row_no", "row_no INT");
+  await addCol("jj_cut_bundles", "col_no", "col_no INT");
+  await addCol("jj_cut_orders", "grid", "grid MEDIUMTEXT");
+  await addCol("jj_cut_orders", "pot_no", "pot_no VARCHAR(64)");
 
   const addIdx = async (table, name, cols) => {
     const [r] = await pool.query(

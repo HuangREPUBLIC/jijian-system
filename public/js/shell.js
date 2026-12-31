@@ -10,12 +10,12 @@ function pageMeta() {
     home: "工作台", scan: "扫菲", scanproxy: "协助扫菲", mine: "我的", admin: "员工列表",
     roles: "岗位列表", roleauth: "设置权限", depts: "部门列表",
     colors: "颜色管理", sizes: "尺码管理", flags: "配置信息", oplog: "记录列表", tickdesign: "菲票设计器",
-    paybed: "按裁床单查看", paydetail: "计件薪资明细", payflow: "打点明细", cutstat: "裁床单统计", yield: "产量统计",
+    paybed: "按裁床单查看", paydetail: "计件薪资明细", payflow: "薪资明细", cutstat: "裁床单统计", yield: "产量统计",
     processes: "工序模板", styles: "款式管理", styleprocs: can("style.process") ? "修改工序" : "查看工序",
     prodcut: "裁床查看", prodstyle: "款式查看",
     payroll: "薪资列表", settlements: "结算列表", notifs: "消息通知",
-    cutorders: "裁床单列表", cutform: "裁床编菲", cutview: "查看裁床单", cutprint: "打印菲票",
-    cutprogress: "生产进度", bundleprogress: "生产进度详情", procprogress: "工序进展"
+    cutorders: "裁床单列表", cutform: "裁床编菲", cutedit: "修改裁床单", cutview: "查看裁床单", cutprint: "打印菲票",
+    cutprogress: "生产进度"
   };
   const parent = SUB_VIEWS[route.v];
   return {
@@ -254,8 +254,7 @@ function render(opt) {
     roles: vRoles, roleauth: vRoleAuth, depts: vDepts,
     colors: vColors, sizes: vSizes, flags: vFlags, oplog: vOplog,
     paybed: vPayBed, paydetail: vPayDetail, payflow: vPayFlow, cutstat: vCutStat, yield: vYield, tickdesign: vTickDesign,
-    notifs: vNotifs, cutorders: vCutOrders, cutform: vCutForm, cutview: vCutView, cutprogress: vCutProgress, cutprint: vCutPrint,
-    bundleprogress: vBundleProgress, procprogress: vProcProgress
+    notifs: vNotifs, cutorders: vCutOrders, cutform: vCutForm, cutedit: vCutForm, cutview: vCutView, cutprogress: vCutProgress, cutprint: vCutPrint
   };
   let body = (views[route.v] || vHome)();
   // 没拉到数据的页面别一直停在骨架屏上，说清楚原因、给个重试

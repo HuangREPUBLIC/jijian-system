@@ -58,22 +58,21 @@ router.put("/styles/:id/thumb", A.authRequired, async (req, res) => {
 const codeTaken = (code) => db.prepare("SELECT id FROM jj_styles WHERE code=? AND deleted=0").get(code);
 router.post("/styles", A.authRequired, async (req, res) => {
   const { name, code, image, images, size, color, customer, hasCutting, note, thumb } = req.body || {};
-  if (!name) return res.status(400).json({ error: "请填写款式名" });
-  if (!code) return res.status(400).json({ error: "请填写款号" });
+  if (!String(code || "").trim()) return res.status(400).json({ error: "请填写款号" });
   if (await codeTaken(String(code).trim())) return res.status(400).json({ error: "已经有这个款号了" });
-  const id = uid();
+  const id = uid(), nm = String(name || "").trim();   // 款名可以不填，认款靠款号
   const imgs = Array.isArray(images) ? images : [];   // 多图：fileID 数组
   const cover = image || imgs[0] || null;             // 封面 = 传入的 image，或第一张
   // 是否裁床默认为"是"：车间绝大多数款都要裁床，不裁床的是少数（外发/来料）
   await db.prepare("INSERT INTO jj_styles(id,name,code,image,images,image_count,thumb,size,color,customer,has_cutting,note,deleted,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?)")
-    .run(id, String(name).trim(), String(code).trim(), cover, JSON.stringify(imgs), imgs.length || (cover ? 1 : 0),
+    .run(id, nm, String(code).trim(), cover, JSON.stringify(imgs), imgs.length || (cover ? 1 : 0),
       cover && validThumb(thumb) ? thumb : null,
       size || null, color || null, customer || null, hasCutting === false ? 0 : 1, note || null, Date.now());
-  await logOp(req.user.id, `新增款式：${String(name).trim()}`, "styles");
-  await notifyManagers(`${req.user.name} 新增了款式「${String(name).trim()}」`, "/styles", req.user.id);
+  await logOp(req.user.id, `新增款式：${nm || String(code).trim()}`, "styles");
+  await notifyManagers(`${req.user.name} 新增了款式「${nm || String(code).trim()}」`, "/styles", req.user.id);
   res.json({ style: await db.prepare("SELECT * FROM jj_styles WHERE id=?").get(id) });
 });
-/* 复制款式：连同工序一起复制一份，只换款号和款名。
+/* 复制款式：连同工序一起复制一份，必须换款号；复制表单里顺手改了别的（款名、尺码颜色、客户、备注、图）就按改过的存。
  * 图片只复制引用（fileID 数组），不重复存一份文件——删款式是软删，原文件不会被收走。 */
 router.post("/styles/:id/copy", A.authRequired, async (req, res) => {
   const src = await db.prepare("SELECT * FROM jj_styles WHERE id=? AND deleted=0").get(req.params.id);
@@ -82,12 +81,17 @@ router.post("/styles/:id/copy", A.authRequired, async (req, res) => {
   if (!code) return res.status(400).json({ error: "请填写新款号" });
   if (code === src.code) return res.status(400).json({ error: "新款号不能跟原款号一样" });
   if (await codeTaken(code)) return res.status(400).json({ error: "已经有这个款号了" });
-  const name = String((req.body || {}).name || src.name || "").trim() || src.name;
+  const b = req.body || {};
+  const pick = (k) => (b[k] === undefined ? src[k] : b[k] || null);
+  const name = b.name === undefined ? src.name : String(b.name || "").trim();
+  const imgs = Array.isArray(b.images) ? b.images : null;     // 没带图片字段 = 图没动过，沿用原款的
 
   const id = uid(), now = Date.now();
   await db.prepare(`INSERT INTO jj_styles(id,name,code,image,images,image_count,thumb,size,color,customer,has_cutting,note,deleted,created_at)
-    SELECT ?,?,?,image,images,image_count,thumb,size,color,customer,has_cutting,note,0,? FROM jj_styles WHERE id=?`)
-    .run(id, name, code, now, src.id);
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,0,?)`)
+    .run(id, name, code, imgs ? imgs[0] || null : src.image, imgs ? JSON.stringify(imgs) : src.images, imgs ? imgs.length : src.image_count,
+      imgs ? (imgs[0] && validThumb(b.thumb) ? b.thumb : null) : src.thumb,
+      pick("size"), pick("color"), pick("customer"), src.has_cutting, pick("note"), now);
   // 工序整套搬过去，seq 保持原顺序
   const procs = await db.prepare("SELECT * FROM jj_style_processes WHERE style_id=? ORDER BY seq ASC").all(src.id);
   if (procs.length) {
@@ -98,7 +102,7 @@ router.post("/styles/:id/copy", A.authRequired, async (req, res) => {
         x.prices, x.show_price, x.visible_roles, x.daily_quota, now])]);
   }
   await logOp(req.user.id, `复制款式：${src.code} → ${code}`, "styles");
-  await notifyManagers(`${req.user.name} 复制了款式「${src.name}」为「${code}」`, "/styles", req.user.id,
+  await notifyManagers(`${req.user.name} 复制了款式「${src.code || src.name}」为「${code}」`, "/styles", req.user.id,
     { actorName: req.user.name, targetLabel: code, what: `从「${src.code}」复制，含 ${procs.length} 道工序` });
   res.json({ style: await db.prepare("SELECT * FROM jj_styles WHERE id=?").get(id) });
 });
@@ -108,10 +112,11 @@ router.patch("/styles/:id", A.authRequired, async (req, res) => {
   if (!s || s.deleted) return res.status(404).json({ error: "款式不存在" });
   const body = req.body || {};
   const { name, code, image, images, size, color, customer, hasCutting, note, thumb } = body;
+  if (code !== undefined && !String(code || "").trim()) return res.status(400).json({ error: "请填写款号" });
   if (code !== undefined && String(code).trim() !== s.code && await codeTaken(String(code).trim())) {
     return res.status(400).json({ error: "已经有这个款号了" });
   }
-  if (name !== undefined) await db.prepare("UPDATE jj_styles SET name=? WHERE id=?").run(String(name).trim(), s.id);
+  if (name !== undefined) await db.prepare("UPDATE jj_styles SET name=? WHERE id=?").run(String(name || "").trim(), s.id);
   if (code !== undefined) await db.prepare("UPDATE jj_styles SET code=? WHERE id=?").run(String(code).trim(), s.id);
   if (image !== undefined && images === undefined) {
     await db.prepare(`UPDATE jj_styles SET image=?, image_count=${image ? "GREATEST(image_count, 1)" : "0"} WHERE id=?`).run(image, s.id);
@@ -131,17 +136,18 @@ router.patch("/styles/:id", A.authRequired, async (req, res) => {
   if (customer !== undefined) await db.prepare("UPDATE jj_styles SET customer=? WHERE id=?").run(customer, s.id);
   if (hasCutting !== undefined) await db.prepare("UPDATE jj_styles SET has_cutting=? WHERE id=?").run(hasCutting ? 1 : 0, s.id);
   if (note !== undefined) await db.prepare("UPDATE jj_styles SET note=? WHERE id=?").run(note || null, s.id);
-  await logOp(req.user.id, `修改款式：${s.name}`, "styles");
-  const what = changeWhat(STYLE_FIELD_LABELS, body, ["image", "images"]) || `修改了款式「${s.name}」`;
-  await notifyManagers(`${req.user.name} 在「${s.name}」${what}`, "/styles", req.user.id,
-    { actorName: req.user.name, targetLabel: s.name, what });
+  const label = s.name || s.code;
+  await logOp(req.user.id, `修改款式：${label}`, "styles");
+  const what = changeWhat(STYLE_FIELD_LABELS, body, ["image", "images"]) || `修改了款式「${label}」`;
+  await notifyManagers(`${req.user.name} 在「${label}」${what}`, "/styles", req.user.id,
+    { actorName: req.user.name, targetLabel: label, what });
   res.json({ style: await db.prepare("SELECT * FROM jj_styles WHERE id=?").get(s.id) });
 });
 router.delete("/styles/:id", A.authRequired, async (req, res) => {
   const s = await db.prepare("SELECT * FROM jj_styles WHERE id=?").get(req.params.id);
   if (!s || s.deleted) return res.status(404).json({ error: "款式不存在" });
   await db.prepare("UPDATE jj_styles SET deleted=1 WHERE id=?").run(s.id);
-  await logOp(req.user.id, `删除款式：${s.name}`, "styles");
+  await logOp(req.user.id, `删除款式：${s.name || s.code}`, "styles");
   res.json({ ok: true });
 });
 
@@ -163,12 +169,13 @@ router.post("/upload", A.authRequired, upload.single("image"), (req, res) => {
 });
 
 /* ---------------- 款式尺码/颜色/客户 选项池（管理员自己维护） ---------------- */
-const STYLE_OPTION_KEYS = { size: "jjStyleSizes", color: "jjStyleColors", customer: "jjStyleCustomers" };
+const STYLE_OPTION_KEYS = { size: "jjStyleSizes", color: "jjStyleColors", customer: "jjStyleCustomers", ticketNote: "jjTicketNotes" };
 router.get("/style-options", A.authRequired, async (req, res) => {
   res.json({
     sizes: await getSetting(STYLE_OPTION_KEYS.size, []),
     colors: await getSetting(STYLE_OPTION_KEYS.color, []),
-    customers: await getSetting(STYLE_OPTION_KEYS.customer, [])
+    customers: await getSetting(STYLE_OPTION_KEYS.customer, []),
+    ticketNotes: await getSetting(STYLE_OPTION_KEYS.ticketNote, [])
   });
 });
 // 取出 { type, value } 对应的设置键，参数不对就直接回 400
@@ -221,10 +228,14 @@ async function styleProcessList(styleId) {
     };
   });
 }
+// 这个款式里哪几道工序有人扫过菲：扫过的不能从款式里删掉
+const SCANNED_SQL = `SELECT DISTINCT p.style_process_id AS id FROM jj_cut_order_processes p JOIN jj_cut_orders o ON o.id = p.order_id
+  WHERE o.style_id = ? AND o.deleted = 0 AND EXISTS (SELECT 1 FROM jj_scan_records r WHERE r.order_id = p.order_id AND r.order_process_id = p.id)`;
 // 工序名可自由输入（name 列）也可从模板挑（process_id）；styleProcessList 兜底老数据的空 name
 router.get("/styles/:id/processes", A.authRequired, async (req, res) => {
   const list = await stripPrices(req.user, await styleProcessList(req.params.id));
-  res.json({ list: list.map((p) => Object.assign(p, { effectivePrice: p.unit_price })) });
+  const scanned = new Set((await db.prepare(SCANNED_SQL).all(req.params.id)).map((x) => x.id));
+  res.json({ list: list.map((p) => Object.assign(p, { effectivePrice: p.unit_price, scanned: scanned.has(p.id) })) });
 });
 // 把新工序对回旧的：tests 是几种认法，按顺序来（先认 id，再认同名）。认上的沿用旧 id，打过的点才还挂得住。
 // 每条旧的只能被认领一次（同一款里可能有两道同名工序）；left 是没人认领的旧工序
@@ -268,8 +279,14 @@ router.put("/styles/:id/processes", A.authRequired, async (req, res) => {
   try {
     await conn.beginTransaction();
     const [olds] = await conn.query("SELECT id, name FROM jj_style_processes WHERE style_id = ? FOR UPDATE", [style.id]);
-    const { got } = matchOld(olds, items, [(o, it) => o.id === it.id, (o, it) => o.name === String(it.name).trim()]);
+    const { got, left } = matchOld(olds, items, [(o, it) => o.id === it.id, (o, it) => o.name === String(it.name).trim()]);
     await relinkOldOrders(conn, style.id, olds);
+    const [used] = left.length ? await conn.query(SCANNED_SQL, [style.id]) : [[]];
+    const stuck = left.filter((x) => used.some((u) => u.id === x.id));
+    if (stuck.length) {
+      await conn.rollback();
+      return res.status(400).json({ error: `「${stuck.map((x) => x.name).join("、")}」已经有人扫过菲了，不能删除` });
+    }
     await conn.query("DELETE FROM jj_style_processes WHERE style_id = ?", [style.id]);
     if (items.length) {
       await conn.query(
@@ -286,7 +303,7 @@ router.put("/styles/:id/processes", A.authRequired, async (req, res) => {
     await conn.commit();
   } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
 
-  await logOp(req.user.id, `款式「${style.name}」保存工序：${items.length} 道`, "styles");
+  await logOp(req.user.id, `修改工序：${style.code || style.name}（${items.length} 道）`, "styles");
   res.json({ list: await styleProcessList(style.id) });
 });
 
@@ -350,7 +367,7 @@ router.post("/styles/:id/processes/sync", A.authRequired, async (req, res) => {
   } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
 
   const label = `${style.code || style.name}`;
-  await logOp(req.user.id, `款式「${style.name}」同步工序到 ${orders.length} 张裁床单`, "styles");
+  await logOp(req.user.id, `款式「${style.name || style.code}」同步工序到 ${orders.length} 张裁床单`, "styles");
   await notifyManagers(`${req.user.name} 把 ${label} 的工序同步到了 ${orders.length} 张裁床单`, "/cutorders", req.user.id,
     { actorName: req.user.name, targetLabel: label, what: `同步工序到 ${orders.length} 张裁床单（床次 ${orders.map(o => o.bed_no).join("、")}）` });
   res.json({ synced: orders.length, kept });

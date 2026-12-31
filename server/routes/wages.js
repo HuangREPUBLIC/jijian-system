@@ -184,6 +184,14 @@ function payWhere(q, range) {
   return { where, args };
 }
 
+// 「裁床」框搜床次 / 制单号，「款式」框搜款名 / 款号，跟车间报号的习惯一致
+function bedStyleWhere(q, where, args) {
+  const bedKw = String(q.bedKw || "").trim(), styleKw = String(q.styleKw || "").trim();
+  if (/^\d+$/.test(bedKw)) { where.push("(o.bed_no = ? OR o.doc_no = ?)"); args.push(Number(bedKw), bedKw); }
+  else if (bedKw) { where.push("o.doc_no LIKE ?"); args.push(`%${bedKw}%`); }
+  if (styleKw) { where.push("(st.code LIKE ? OR st.name LIKE ?)"); args.push(`%${styleKw}%`, `%${styleKw}%`); }
+}
+
 // 薪资汇总。筛选：日期区间 + 员工 / 岗位 / 部门 / 裁床单 / 款式。
 // 计件、已结、待结三个数一律从打点记录现算，保证「已结 + 待结 = 计件」永远成立。
 router.get("/payroll/summary", A.authRequired, async (req, res) => {
@@ -239,20 +247,14 @@ function monthChip(m) {
 router.get("/payroll/by-order", A.authRequired, async (req, res) => {
   const range = readRange(req.query);
   if (!range) return res.status(400).json({ error: "缺少月份或日期区间" });
-  // 「裁床」框搜床次 / 制单号，「款式」框搜款名 / 款号，跟车间报号的习惯一致
   const { where, args } = payWhere(req.query, range);
-  const bedKw = String(req.query.bedKw || "").trim();
-  const styleKw = String(req.query.styleKw || "").trim();
-  if (bedKw) {
-    if (/^\d+$/.test(bedKw)) { where.push("(o.bed_no = ? OR o.doc_no = ?)"); args.push(Number(bedKw), bedKw); }
-    else { where.push("o.doc_no LIKE ?"); args.push(`%${bedKw}%`); }
-  }
-  if (styleKw) { where.push("(st.code LIKE ? OR st.name LIKE ?)"); args.push(`%${styleKw}%`, `%${styleKw}%`); }
+  bedStyleWhere(req.query, where, args);
   const rows = await db.prepare(`
     SELECT s.order_id, o.doc_no, o.bed_no, o.cut_date, o.total_qty,
       st.code AS style_code, st.name AS style_name,
       ${WAGE_COLS},
-      COUNT(*) AS records, COUNT(DISTINCT s.user_id) AS workers, COALESCE(SUM(s.qty),0) AS qty
+      COUNT(*) AS records, COUNT(DISTINCT s.user_id) AS workers, COALESCE(SUM(s.qty),0) AS qty,
+      COALESCE(SUM(CASE WHEN ${PRICE_EXPR} = 0 THEN s.qty ELSE 0 END),0) AS no_price_qty
     ${PAY_FROM}
       LEFT JOIN jj_cut_orders o ON o.id = s.order_id
       LEFT JOIN jj_styles st ON st.id = o.style_id
@@ -265,7 +267,8 @@ router.get("/payroll/by-order", A.authRequired, async (req, res) => {
     orders: rows.map((r) => Object.assign(splitOf(r), {
       orderId: r.order_id, docNo: r.doc_no, bedNo: r.bed_no, cutDate: r.cut_date,
       styleCode: r.style_code, styleName: r.style_name, totalQty: r.total_qty,
-      records: Number(r.records) || 0, workers: Number(r.workers) || 0, qty: Number(r.qty) || 0
+      records: Number(r.records) || 0, workers: Number(r.workers) || 0, qty: Number(r.qty) || 0,
+      noPriceQty: Number(r.no_price_qty) || 0
     }))
   });
 });
@@ -304,6 +307,7 @@ router.get("/payroll/details", A.authRequired, async (req, res) => {
   const exporting = req.query.all === "1";
   const page = Math.max(1, Number(req.query.page) || 1);
   const { where, args } = payWhere(req.query, range);
+  bedStyleWhere(req.query, where, args);
   if (status === "settled") where.push("s.settle_id IS NOT NULL");
   else if (status === "unsettled") where.push("s.settle_id IS NULL");
   if (kw && String(kw).trim()) {
@@ -320,10 +324,16 @@ router.get("/payroll/details", A.authRequired, async (req, res) => {
     LEFT JOIN jj_styles st ON st.id = o.style_id
     WHERE ` + where.join(" AND ");
 
+  // 合并：同一个款、同一道工序、同一个单价、同样结没结的归成一行
+  const merge = req.query.merge === "1";
+  const MERGED = `SELECT t.user_name, t.style_code, t.style_name, t.process_name, t.price, t.settle_id, SUM(t.qty) AS qty, COUNT(*) AS records
+    FROM (SELECT s.user_id, u.name AS user_name, o.style_id, st.code AS style_code, st.name AS style_name, COALESCE(cop.name, sp.name, p.name) AS process_name,
+      ${PRICE_EXPR} AS price, IF(s.settle_id IS NULL, NULL, 1) AS settle_id, s.qty ${FROM}) t
+    GROUP BY t.user_id, t.user_name, t.style_id, t.style_code, t.style_name, t.process_name, t.price, t.settle_id`;
   const [cnt, sum, rows] = await Promise.all([
-    db.prepare("SELECT COUNT(*) AS n " + FROM).get(...args),
-    db.prepare(`SELECT ${WAGE_COLS} ` + FROM).get(...args),
-    db.prepare(`SELECT s.id, s.qty, s.date, s.created_at, s.settle_id, ${PRICE_EXPR} AS price,
+    db.prepare(merge ? `SELECT COUNT(*) AS n FROM (${MERGED}) m` : "SELECT COUNT(*) AS n " + FROM).get(...args),
+    db.prepare(`SELECT ${WAGE_COLS}, COALESCE(SUM(CASE WHEN ${PRICE_EXPR} = 0 THEN s.qty ELSE 0 END),0) AS no_price ` + FROM).get(...args),
+    db.prepare(merge ? MERGED + " ORDER BY t.style_code, t.process_name, t.price, t.user_id, t.settle_id LIMIT ? OFFSET ?" : `SELECT s.id, s.qty, s.date, s.created_at, s.settle_id, ${PRICE_EXPR} AS price,
       u.name AS user_name, COALESCE(cop.name, sp.name, p.name) AS process_name,
       b.bundle_no, b.ticket_no, b.color, b.size, b.qty AS bundle_qty,
       o.doc_no, o.bed_no, st.code AS style_code, st.name AS style_name
@@ -335,7 +345,7 @@ router.get("/payroll/details", A.authRequired, async (req, res) => {
     page: exporting ? 1 : page, pageSize: exporting ? DETAIL_EXPORT_MAX : DETAIL_PAGE_SIZE,
     truncated: exporting && Number(cnt && cnt.n) > DETAIL_EXPORT_MAX,
     total: Number(cnt && cnt.n) || 0,
-    sum: splitOf(sum),
+    sum: Object.assign(splitOf(sum), { noPriceQty: Number(sum && sum.no_price) || 0 }),
     rows: rows.map((r) => Object.assign(r, {
       settled: !!r.settle_id,
       // 留 4 位小数：工价有 0.1176 这种，逐条四舍五入到分，几千条加起来跟合计能差出好几块
@@ -408,7 +418,7 @@ router.post("/payroll/settle", A.authRequired, async (req, res) => {
   const total = done.reduce((n, r) => n + Number(r.amount || 0), 0);
   const label = rangeMonth(range.from, range.to) || `${range.from} ~ ${range.to}`;
   const partly = req.body.orderId || req.body.styleId ? "（只结筛选的床次/款式）" : "";
-  await logOp(req.user.id, `结算 ${label} 工资${partly}：${done.length} 人，合计 ${total.toFixed(2)} 元`, "pay");
+  await logOp(req.user.id, `结算 ${label} 工资${partly}：${done.length} 人，合计 ${total.toFixed(3)} 元`, "pay");
   const targetLabel = rangeMonth(range.from, range.to) ? monthChip(rangeMonth(range.from, range.to)) : "计件工资";
   await notifyUsers(done.map((r) => r.user_id),
     `${req.user.name} 结算了你的${targetLabel}`, "/payroll", req.user.id,
@@ -450,7 +460,7 @@ router.delete("/payroll/settlements/:id", A.authRequired, async (req, res) => {
     await conn.query("DELETE FROM jj_wage_settlements WHERE id=?", [st.id]);
     await conn.commit();
   } catch (e) { await conn.rollback(); throw e; } finally { conn.release(); }
-  await logOp(req.user.id, `取消 ${st.month} 的一笔结算：${Number(st.amount).toFixed(2)} 元`, "pay");
+  await logOp(req.user.id, `取消 ${st.month} 的一笔结算：${Number(st.amount).toFixed(3)} 元`, "pay");
   const targetLabel = monthChip(st.month);
   await notifyUsers([st.user_id], `${req.user.name} 取消了你的${targetLabel}结算`, "/payroll", req.user.id,
     { actorName: req.user.name, targetLabel, what: "取消了这个月的一笔结算" });

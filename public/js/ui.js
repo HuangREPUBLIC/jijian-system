@@ -21,7 +21,7 @@ function renderModal() {
   clearTimeout(renderModal._t);
   const o = modalState;
   mask.classList.remove("closing");
-  mask.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="m-title">
+  mask.innerHTML = `<div class="modal${o.wide ? " wide" : ""}" role="dialog" aria-modal="true" aria-labelledby="m-title">
     <div class="m-grab" aria-hidden="true"></div>
     <div class="m-title" id="m-title">${esc(o.title)}</div>
     ${o.body ? `<div class="m-body">${esc(o.body)}</div>` : ""}

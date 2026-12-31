@@ -43,12 +43,9 @@ function vCutStat() {
           <button class="${byStyle ? "on" : ""}" onclick="A.setCsMode('style')">按款式</button>
         </div></label>
       <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
-        <button class="btn mini" onclick="A.applyCsKw()">搜索</button>
-        <button class="btn ghost mini" onclick="A.csClear()">清空</button></div></label>
-    </div>
-    <div class="btn-row">
-      <button class="btn" ${picked.length ? "" : "disabled"} onclick="A.csReport()">生成报表</button>
-      <span class="row-sub">已选 ${picked.length}</span>
+        <button class="btn ghost mini" onclick="A.applyCsKw()">搜索</button>
+        <button class="btn ghost mini" onclick="A.csClear()">清空</button>
+        <button class="btn mini" ${picked.length ? "" : "disabled"} onclick="A.csReport()">生成报表${picked.length ? `（${picked.length}）` : ""}</button></div></label>
     </div>
   </div></section>`;
 
@@ -72,7 +69,7 @@ function csOrderPickHtml(cs) {
   const picked = cs.pickedOrders;
   const pages = Math.max(1, Math.ceil(cs.orderTotal / LIST_PAGE_SIZE));
   const COLS = ["", "款式名称", "款号", "床ID", "床次", "扎数", "总数量"];
-  return `<div class="card"><div class="tbl-wrap"><table class="tbl">
+  return `<div class="card"><div class="tbl-wrap"><table class="tbl cv-tbl">
     <thead><tr>${COLS.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
     <tbody>${cs.orders.map((o) => `<tr>
       <td><input type="checkbox" class="cs-ck" ${picked.includes(o.id) ? "checked" : ""}
@@ -137,7 +134,7 @@ function vYield() {
       <span class="dr-sep">~</span>
       ${dateFieldHtml("y-to", y.to, "A.setYldDate('to',this.value)")}</div></label>
     <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
-      <button class="btn mini" onclick="A.reloadYld()">搜索</button>
+      <button class="btn ghost mini" onclick="A.reloadYld()">搜索</button>
       <button class="btn ghost mini" onclick="A.resetYld()">重置</button></div></label>
   </div></div></section>`;
   const d = y.data;
@@ -171,7 +168,7 @@ function vYield() {
     <div class="sum-item"><div class="sum-num num">${num(d.styles.length)}</div><div class="sum-label">款式数</div></div>
   </div></section>
   <section class="group">
-    <div class="card"><div class="tbl-wrap"><table class="tbl">
+    <div class="card"><div class="tbl-wrap"><table class="tbl cv-tbl">
       <thead><tr><th></th><th>序号</th><th>款号</th><th>款名</th><th>扫件数量</th><th>扫件金额</th></tr></thead>
       <tbody>${pg.rows.map(row).join("")}</tbody>
     </table></div></div>
@@ -228,7 +225,7 @@ Object.assign(A, {
     loadView("yield").then(render).catch(e => toast((e && e.error) || "加载失败"));
   },
   resetYld() {
-    Object.assign(state.yld, { from: monthStr() + "-01", to: todayStr(), open: "" });
+    Object.assign(state.yld, { from: todayStr(), to: todayStr(), open: "" });
     A.reloadYld();
   },
   setYldPage(n) { state.yld.page = Math.max(1, n); render(); window.scrollTo(0, 0); },

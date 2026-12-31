@@ -128,7 +128,7 @@ router.delete("/process-templates/:id", A.authRequired, async (req, res) => {
 /* ---------------- 菲票模板（菲票设计器画出来的排版） ----------------
  * 模板只是一份"画布尺寸 + 一堆组件框"的 JSON，打印时前端按它摆位，所以后端只管存和校验边界。
  * 存在 settings 里，不另开表：全厂也就几份模板，没有查询需求。 */
-const TICKET_FIELDS = ["styleCode", "styleName", "bundleNo", "qty", "size", "color", "bedNo", "vatNo", "totalBundles", "totalQty", "cutDate", "shipDate", "ticketNote", "ticketNo",
+const TICKET_FIELDS = ["styleCode", "styleName", "bundleNo", "qty", "size", "color", "bedNo", "vatNo", "potNo", "totalBundles", "totalQty", "cutDate", "shipDate", "ticketNote", "ticketNo",
   "orderNo", "docNo", "companyName", "note"];
 const TICKET_TYPES = ["field", "text", "line", "qr"];
 const MAX_TICKET_TPL = 20;

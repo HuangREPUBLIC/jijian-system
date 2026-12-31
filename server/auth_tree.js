@@ -21,6 +21,7 @@ const AUTH_TREE = [
     { id: "cut.print", name: "打印菲票" }
   ] },
   { id: "prod", name: "生产管理", kids: [
+    { id: "prod.scan", name: "改菲（改扫菲件数）" },
     { id: "prod.qty", name: "修改裁床件数" },
     { id: "prod.bundle", name: "删除扎" }
   ] },
@@ -64,7 +65,6 @@ const WRITE_AUTH = [
   ["DELETE", /^\/api\/style-options$/, "style.option"],
   ["POST", /^\/api\/upload$/, "style.edit"],
 
-  ["POST", /^\/api\/cut-orders\/[^/]+\/copy$/, "cut.create"],
   ["POST", /^\/api\/cut-orders$/, "cut.create"],
   ["PATCH", /^\/api\/cut-orders\/[^/]+$/, "cut.edit"],
   ["DELETE", /^\/api\/cut-orders\/[^/]+$/, "cut.delete"],
@@ -72,6 +72,7 @@ const WRITE_AUTH = [
   ["DELETE", /^\/api\/bundles\/[^/]+$/, "prod.bundle"],
 
   ["POST", /^\/api\/scan$/, "scan.do"],          // 代打点另外在接口里查 scan.proxy
+  ["PATCH", /^\/api\/scan\/[^/]+$/, "prod.scan"],
   ["DELETE", /^\/api\/scan\/[^/]+$/, "scan.delete"],
   ["POST", /^\/api\/attendance$/, "att.edit"],
 

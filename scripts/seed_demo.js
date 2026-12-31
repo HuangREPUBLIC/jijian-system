@@ -17,7 +17,7 @@ if (!/dev|demo|test/i.test(SEED_DB_NAME) && process.env.SEED_FORCE !== "1") {
 
 const path = require("path");
 const { init, db, pool, uid } = require(path.join(__dirname, "..", "server", "db"));
-const { planBundles, cellKey } = require(path.join(__dirname, "..", "server", "cutting"));
+const { planBundles } = require(path.join(__dirname, "..", "server", "cutting"));
 // 取菲票号复用服务端的加锁逻辑，跟运行中的服务并发建单也不会撞号
 const { nextTicketRange } = require(path.join(__dirname, "..", "server", "routes_cutting"));
 
@@ -66,10 +66,7 @@ async function makeProcesses(styleId, items) {
 
 // 直接写库造裁床单，复用 planBundles；取号、单头、扎、工序快照在同一个事务里
 async function makeOrder(styleId, opts) {
-  const plan = planBundles({
-    colors: opts.colors, sizes: opts.sizes, cells: opts.cells,
-    startNo: 1, multiple: true
-  });
+  const plan = planBundles(opts);
   const orderId = uid(), now = Date.now();
   const conn = await pool.getConnection();
   try {
@@ -78,17 +75,18 @@ async function makeOrder(styleId, opts) {
 
     await conn.query(
       `INSERT INTO jj_cut_orders(id,style_id,bed_no,doc_no,customer,cut_date,ship_date,order_no,
-        bed_note,ticket_note,company_name,colors,sizes,total_bundles,total_qty,source,created_by,created_at,deleted)
-       VALUES(?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,?,?,?,'self',NULL,?,0)`,
+        bed_note,ticket_note,company_name,colors,sizes,grid,total_bundles,total_qty,source,created_by,created_at,deleted)
+       VALUES(?,?,?,?,?,?,?,NULL,NULL,NULL,?,?,?,?,?,?,'self',NULL,?,0)`,
       [orderId, styleId, opts.bedNo, opts.docNo, CUSTOMER, opts.cutDate, opts.shipDate,
-        COMPANY, JSON.stringify(opts.colors), JSON.stringify(opts.sizes),
+        COMPANY, JSON.stringify([...new Set(opts.rows.map((r) => r.color))]), JSON.stringify([...new Set(opts.cols)]),
+        JSON.stringify({ rows: opts.rows, cols: opts.cols, startNo: 1 }),
         plan.totalBundles, plan.totalQty, now]);
 
     await conn.query(
-      `INSERT INTO jj_cut_bundles(id,order_id,style_id,bundle_no,ticket_no,color,size,qty,vat_no,note,created_at)
+      `INSERT INTO jj_cut_bundles(id,order_id,style_id,bundle_no,ticket_no,color,size,qty,vat_no,row_no,col_no,created_at)
        VALUES ?`,
       [plan.bundles.map((b, i) =>
-        [uid(), orderId, styleId, b.bundleNo, startTicket + i, b.color, b.size, b.qty, b.vatNo || null, null, now])]);
+        [uid(), orderId, styleId, b.bundleNo, startTicket + i, b.color, b.size, b.qty, b.vatNo, b.row, b.col, now])]);
 
     const [sps] = await conn.query(
       "SELECT * FROM jj_style_processes WHERE style_id = ? ORDER BY seq ASC", [styleId]);
@@ -127,25 +125,18 @@ async function makeOrder(styleId, opts) {
     XL:  { "223暗蓝": [104, 72], "331浅蓝条": [52, 56] },
     "2XL": { "223暗蓝": [104, 72], "331浅蓝条": [52, 56] }
   };
-  // qtys 逐扎给件数（同色同码分几次铺布、每次层数不同）：每格 4 扎，两个实拍数字各出现两次，整单 2272 件
-  const cells2 = {};
-  for (const size of SIZES) {
-    for (const color of colors1) {
-      const arr = perSize[size][color];
-      cells2[cellKey(color, size)] = { qtys: [arr[0], arr[1], arr[0], arr[1]] };
-    }
-  }
+  // 一行一层：两个颜色各铺 4 层，实拍的两个数字各出现两次，整单 2272 件
+  const layers = [0, 1, 0, 1].flatMap((k) => colors1.map((color) => ({ color, k })));
   await makeOrder(s1, {
     bedNo: 2, docNo: "2897", cutDate: "2026-09-09", shipDate: "2026-09-10",
-    colors: colors1, sizes: SIZES, cells: cells2
+    rows: layers.map(({ color }) => ({ color })), cols: SIZES,
+    cells: layers.map(({ color, k }) => SIZES.map((size) => ({ qty: perSize[size][color][k] })))
   });
-  const cells1 = {};
-  for (const size of SIZES) for (const color of colors1) {
-    cells1[cellKey(color, size)] = { input: color === "223暗蓝" ? 140 : 84, bundles: 2 };
-  }
+  const twice = [...colors1, ...colors1];
   await makeOrder(s1, {
     bedNo: 1, docNo: "2885", cutDate: "2026-09-08", shipDate: "2026-09-09",
-    colors: colors1, sizes: SIZES, cells: cells1
+    rows: twice.map((color) => ({ color })), cols: SIZES,
+    cells: twice.map((color) => SIZES.map(() => ({ qty: color === "223暗蓝" ? 140 : 84 })))
   });
 
   // —— FC3390-1：截图「生产进度」那一张，床次4，280 件，L 码两色 ——
@@ -153,8 +144,8 @@ async function makeOrder(styleId, opts) {
   await makeProcesses(s2, [{ name: "剪线", unitPrice: 0 }, { name: "烫工", unitPrice: 0 }]);
   await makeOrder(s2, {
     bedNo: 4, docNo: "2901", cutDate: "2026-09-08", shipDate: "2026-09-09",
-    colors: ["223暗蓝", "460深邃蓝"], sizes: ["L"],
-    cells: { [cellKey("223暗蓝", "L")]: { input: 140, bundles: 5 }, [cellKey("460深邃蓝", "L")]: { input: 140, bundles: 5 } }
+    rows: Array.from({ length: 10 }, (_, i) => ({ color: i % 2 ? "460深邃蓝" : "223暗蓝" })), cols: ["L"],
+    cells: Array.from({ length: 10 }, () => [{ qty: 140 }])
   });
 
   // —— FA10053：不裁床的款，用来验「是否裁床：否」 ——

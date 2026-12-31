@@ -1,103 +1,48 @@
 "use strict";
 // 纯函数单测：不起服务、不连库，直接 require 模块跑。
 const path = require("path");
-const { planBundles, cellKey, duplicateBundleNos } = require(path.join(__dirname, "..", "server", "cutting"));
+const { planBundles, duplicateBundleNos, gridOf } = require(path.join(__dirname, "..", "server", "cutting"));
 const { resolvePrice, visibleTo, priceHidden } = require(path.join(__dirname, "..", "server", "pricing"));
 const { cnDayStr, isDay, cnDayStart } = require(path.join(__dirname, "..", "server", "daytime"));
 let pass = 0, fail = 0;
 const ok = (c, n) => { if (c) { pass++; console.log("PASS " + n); } else { fail++; console.log("FAIL " + n); } };
 
-// —— 截图 FC3390 床次2 的 S 码那一组，用来锁死扎号顺序 ——
-{
-  const cells = {
-    [cellKey("223暗蓝", "S")]: { input: 52, bundles: 2 },
-    [cellKey("331浅蓝条", "S")]: { input: 26, bundles: 2 }
-  };
-  const r = planBundles({ colors: ["223暗蓝", "331浅蓝条"], sizes: ["S"], cells, startNo: 1, multiple: true });
-  ok(r.bundles.length === 4, "S 码共 4 扎");
-  ok(r.bundles[0].bundleNo === 1 && r.bundles[0].color === "223暗蓝" && r.bundles[0].qty === 52, "扎号1 = 223暗蓝 52 件");
-  ok(r.bundles[1].bundleNo === 2 && r.bundles[1].color === "331浅蓝条" && r.bundles[1].qty === 26, "扎号2 = 331浅蓝条 26 件");
-  ok(r.bundles[2].color === "223暗蓝", "扎号3 回到 223暗蓝（颜色轮转）");
-  ok(r.bundles[3].color === "331浅蓝条", "扎号4 = 331浅蓝条");
-  ok(r.totalQty === 156, "S 码总件数 156");
-}
+const line = (...qs) => qs.map((qty) => (qty ? { qty } : null));
+const nos = (r) => r.bundles.map((b) => `${b.row}.${b.col}=${b.bundleNo}`).join(",");
 
-// —— qtys：同一格内每扎件数不同（实拍数据，224暗蓝/331浅蓝条 S 码逐扎不等分）——
+// —— 一行一层、一格一扎，扎号按列往下编（跟参考系统真实单的编号对过） ——
 {
-  const cells = {
-    [cellKey("223暗蓝", "S")]: { qtys: [52, 36, 52, 36] },
-    [cellKey("331浅蓝条", "S")]: { qtys: [26, 28, 26, 28] }
-  };
-  const r = planBundles({ colors: ["223暗蓝", "331浅蓝条"], sizes: ["S"], cells, startNo: 1, multiple: true });
-  const got = r.bundles.map((b) => `${b.bundleNo}=${b.color}${b.qty}`).join(",");
-  ok(got === "1=223暗蓝52,2=331浅蓝条26,3=223暗蓝36,4=331浅蓝条28,5=223暗蓝52,6=331浅蓝条26,7=223暗蓝36,8=331浅蓝条28",
-    "qtys 逐扎件数按数组顺序取，扎号序列跟实拍截图对上");
-  ok(r.totalQty === 176 + 108, "qtys 总件数 = 223暗蓝S合计176 + 331浅蓝条S合计108，跟截图颜色合计对上");
-}
-
-// —— qtys 与 input/bundles 同时给时，qtys 优先 ——
-{
-  const k = cellKey("A", "S");
+  // 同色两层、XS 和 XL 各占两列
   const r = planBundles({
-    colors: ["A"], sizes: ["S"],
-    cells: { [k]: { input: 999, bundles: 999, qtys: [5, 7] } },
-    startNo: 1, multiple: true
+    rows: [{ color: "香芋" }, { color: "香芋" }], cols: ["XS", "XS", "S", "M", "L", "XL", "XL"],
+    cells: [line(16, 16, 16, 16, 16, 16, 16), line(37, 37, 37, 37, 37, 37, 37)]
   });
-  ok(r.bundles.length === 2, "qtys 给了就用它的扎数，忽略 bundles");
-  ok(r.bundles.map((b) => b.qty).join(",") === "5,7", "qtys 给了就用它的件数，忽略 input");
+  const row = (n) => r.bundles.filter((b) => b.row === n);
+  ok(row(1).map((b) => b.bundleNo).join(",") === "1,3,5,7,9,11,13", "第 1 层扎号 1,3,5…：先往下再往右");
+  ok(row(2).map((b) => b.bundleNo).join(",") === "2,4,6,8,10,12,14", "第 2 层扎号 2,4,6…");
+  ok(row(1).every((b) => b.vatNo === "1") && row(2).every((b) => b.vatNo === "2"), "层号 = 第几行，同一行共用一个");
+  ok(r.totalBundles === 14 && r.totalQty === 7 * 16 + 7 * 37, "14 扎，件数合计对得上");
+}
+{
+  const base = { rows: [{ color: "A" }, { color: "B", vatNo: "G7" }], cols: ["S", "M"], cells: [line(10, 30), line(0, 40)] };
+  ok(nos(planBundles(base)) === "1.1=1,1.2=3,2.2=4", "空格子不出票，但占着号");
+  ok(nos(planBundles(Object.assign({ startNo: 10 }, base))) === "1.1=10,1.2=12,2.2=13", "从 10 扎起");
+  ok(planBundles(base).bundles.map((b) => b.vatNo).join(",") === "1,1,G7", "自定义缸号盖过行号");
 }
 
-// —— 多尺码：尺码是外层循环 ——
+// —— 自定义扎号跟自动编号撞了要能查出来 ——
 {
-  const r = planBundles({
-    colors: ["A", "B"], sizes: ["S", "M"],
-    cells: {
-      [cellKey("A", "S")]: { input: 10, bundles: 1 }, [cellKey("B", "S")]: { input: 20, bundles: 1 },
-      [cellKey("A", "M")]: { input: 30, bundles: 1 }, [cellKey("B", "M")]: { input: 40, bundles: 1 }
-    }, startNo: 1, multiple: true
-  });
-  ok(r.bundles.map(b => b.size).join(",") === "S,S,M,M", "尺码是外层循环");
-  ok(r.bundles.map(b => b.bundleNo).join(",") === "1,2,3,4", "扎号连续");
+  const plan = (no) => planBundles({ rows: [{ color: "A" }, { color: "B" }], cols: ["S"], cells: [[{ qty: 10, no }], [{ qty: 20 }]] });
+  ok(plan(101).bundles[0].bundleNo === 101 && !duplicateBundleNos(plan(101).bundles).length, "自定义扎号生效，不误报重号");
+  ok(duplicateBundleNos(plan(2).bundles).join(",") === "2", "撞号能查出来");
 }
 
-// —— 倍数模式关闭：按扎数平分，余数补最后一扎 ——
+// —— 老单没存行列：按同色同码第几扎排回去 ——
 {
-  const r = planBundles({
-    colors: ["A"], sizes: ["S"],
-    cells: { [cellKey("A", "S")]: { input: 100, bundles: 3 } }, startNo: 1, multiple: false
-  });
-  ok(r.bundles.map(b => b.qty).join(",") === "33,33,34", "100 件分 3 扎 = 33/33/34");
-  ok(r.totalQty === 100, "平分后总数不丢件");
-}
-
-// —— 从 N 扎起 ——
-{
-  const r = planBundles({
-    colors: ["A"], sizes: ["S"],
-    cells: { [cellKey("A", "S")]: { input: 5, bundles: 2 } }, startNo: 7, multiple: true
-  });
-  ok(r.bundles.map(b => b.bundleNo).join(",") === "7,8", "起始扎号生效");
-}
-
-// —— 自定义扎号 / 缸号 ——
-{
-  const k = cellKey("A", "S");
-  const r = planBundles({
-    colors: ["A"], sizes: ["S"], cells: { [k]: { input: 5, bundles: 2 } },
-    startNo: 1, multiple: true, customNos: { [k]: [101, 102] }, vatNos: { [k]: ["G1", "G2"] }
-  });
-  ok(r.bundles.map(b => b.bundleNo).join(",") === "101,102", "自定义扎号生效");
-  ok(r.bundles.map(b => b.vatNo).join(",") === "G1,G2", "自定义缸号生效");
-}
-
-// —— 空格子不产生扎 ——
-{
-  const r = planBundles({
-    colors: ["A", "B"], sizes: ["S"],
-    cells: { [cellKey("A", "S")]: { input: 10, bundles: 1 }, [cellKey("B", "S")]: { input: 0, bundles: 0 } },
-    startNo: 1, multiple: true
-  });
-  ok(r.bundles.length === 1 && r.bundles[0].color === "A", "空格子被跳过");
+  const b = (bundle_no, color, size) => ({ bundle_no, color, size });
+  const g = gridOf(null, [b(1, "A", "S"), b(2, "B", "S"), b(3, "A", "S"), b(4, "A", "M")]);
+  ok(g.rows.map((r) => r.color).join(",") === "A,B,A" && g.cols.join(",") === "S,M" && g.legacy, "老单还原出 3 行 2 列");
+  ok(g.cells.map((r) => r.map((x) => (x ? x.bundle_no : "-")).join("")).join("/") === "14/2-/3-", "每扎都落在自己那一格，一扎不丢");
 }
 
 // —— 工价解析：命中模式取专价，缺键回退默认价 ——
@@ -113,59 +58,6 @@ ok(visibleTo({ visible_roles: null }, "worker") === true, "未限制岗位 = 所
 ok(visibleTo({ visible_roles: "[]" }, "worker") === true, "空数组 = 所有岗位可见");
 ok(visibleTo({ visible_roles: '["tech_lead"]' }, "worker") === false, "限制岗位后其他岗位不可见");
 ok(visibleTo({ visible_roles: '["tech_lead"]' }, "tech_lead") === true, "限制岗位内的岗位可见");
-
-// —— 自定义扎号与自动编号混用会撞号：planBundles 不管，由调用方用 duplicateBundleNos 拦截 ——
-{
-  const k1 = cellKey("A", "S");
-  const k2 = cellKey("B", "S");
-  const r = planBundles({
-    colors: ["A", "B"], sizes: ["S"],
-    cells: {
-      [k1]: { input: 10, bundles: 1 },
-      [k2]: { input: 20, bundles: 1 }
-    },
-    startNo: 1, multiple: true,
-    customNos: { [k1]: [1] }  // A 的扎号固定为 1
-    // B 的扎号走自动编号，从 startNo:1 开始，也会产生 bundleNo=1
-  });
-  const bundleNos = r.bundles.map(b => b.bundleNo);
-  ok(bundleNos.filter(no => no === 1).length === 2, "混用自定义/自动编号时确实产生重号1");
-  ok(r.bundles[0].bundleNo === 1 && r.bundles[0].color === "A", "第一扎是自定义的1（A颜色）");
-  ok(r.bundles[1].bundleNo === 1 && r.bundles[1].color === "B", "第二扎是自动编号的1（B颜色）");
-}
-
-// —— duplicateBundleNos 能检测出重号 ——
-{
-  const k1 = cellKey("A", "S");
-  const k2 = cellKey("B", "S");
-  const r = planBundles({
-    colors: ["A", "B"], sizes: ["S"],
-    cells: {
-      [k1]: { input: 10, bundles: 1 },
-      [k2]: { input: 20, bundles: 1 }
-    },
-    startNo: 1, multiple: true,
-    customNos: { [k1]: [1] }
-  });
-  const dups = duplicateBundleNos(r.bundles);
-  ok(dups.length === 1, "检测到恰好1个重复扎号");
-  ok(dups[0] === 1, "重复的扎号是1");
-}
-
-// —— duplicateBundleNos 对正常情况不误报 ——
-{
-  const r = planBundles({
-    colors: ["A", "B"], sizes: ["S"],
-    cells: {
-      [cellKey("A", "S")]: { input: 10, bundles: 1 },
-      [cellKey("B", "S")]: { input: 20, bundles: 1 }
-    },
-    startNo: 1, multiple: true
-    // 不设 customNos，全走自动编号，不会产生重号
-  });
-  const dups = duplicateBundleNos(r.bundles);
-  ok(dups.length === 0, "正常情况下不误报重号");
-}
 
 // —— 中国时区日期（cnDayStr）：不能直接截 UTC 的 toISOString() ——
 // UTC 16:30 = 中国时间次日 00:30，已经跨到"第二天"

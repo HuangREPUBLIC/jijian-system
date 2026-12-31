@@ -17,13 +17,15 @@ LOADERS.admin = async () => {
   state.joins = j.list || [];
 };
 // 部门下拉的选项，第一项是「不分部门」
-const deptOptions = () => [["", "不分部门"]].concat((state.org.depts || []).map(d => [d.id, d.name]));
+const deptOptions = () => [["", "不分部门"]].concat(deptTree().map(d => [d.id, "　".repeat(d.level) + d.name]));
 
 /* ---- 页面渲染 ---- */
 /* ---------- 管理（员工账号 + 新增员工，仅管理员/主管可见） ---------- */
 // 岗位下拉 = 本系统岗位；历史账号挂的是已废弃的岗位键时，用服务端给的中文名补一项，免得选不中
+// 管理员岗位只有管理员能给（后端也拦）
+const roleChoices = () => (state.roles || []).filter((r) => r.k !== "admin" || me().role === "admin").map((r) => [r.k, r.label]);
 function roleOptionsFor(u) {
-  const opts = (state.roles || []).map((r) => [r.k, r.label]);
+  const opts = roleChoices();
   if (u.role && !opts.some(([k]) => k === u.role)) {
     opts.push([u.role, u.roleLabel && u.roleLabel !== u.role ? u.roleLabel : u.role + "（未知岗位）"]);
   }
@@ -58,41 +60,44 @@ function vAdmin() {
         <button class="act-btn" onclick="A.approveJoin('${j.id}')">通过</button>
         <button class="act-btn danger" onclick="A.rejectJoin('${j.id}')">拒绝</button></div>` : ""}
     </div>`).join("") : emptyHtml("没有待审核的申请", "employees")}</div></section>`;
-  return `${tabs}
-  ${listBarHtml({
-    search: { id: "emp-kw", value: f.kw, ph: "搜姓名 / 手机号", handler: "A.setEmpKw" },
-    addLabel: ed && !left ? "添加员工" : "", addFn: "A.addUser()",
-    resetFn: filtering ? "A.resetEmpFilter()" : ""
-  })}
-  ${roles.length || depts.length ? `<section class="group"><div class="card"><div class="filters">
-    ${roles.length ? `<label class="field"><span>岗位</span>${selectHtml("emp-role",
-      [["", "全部岗位"]].concat(roles.map(r => [r.k, r.label])), f.role, "A.setEmpFilter('role',this.value)")}</label>` : ""}
-    ${depts.length ? `<label class="field"><span>部门</span>${selectHtml("emp-dept",
-      [["", "全部部门"]].concat(depts.map(d => [d.id, d.name])), f.dept, "A.setEmpFilter('dept',this.value)")}</label>` : ""}
-  </div></div></section>` : ""}
-
-  <section class="group">
-    <div class="card">${pg.rows.length ? pg.rows.map(u => `<div class="emp-item">
-      <span class="avatar mini">${esc(shortName(u.name))}</span>
-      <div class="emp-main">
-        <div class="emp-name">${hl(u.name, kw)}${u.id === me().id ? ` <span class="tag">我</span>` : ""}</div>
-        <div class="emp-phone num">${hl(u.phone, kw)}${u.deptName ? ` <span class="tag">${esc(u.deptName)}</span>` : ""}</div>
-      </div>
-      <div class="emp-role">${ed && !left
-      ? selectHtml("role-" + u.id, roleOptionsFor(u), u.role, `A.changeRole('${u.id}',this.value)`)
-      : `<span class="tag role">${esc(u.roleLabel || u.role)}</span>`}</div>
-      ${ed ? `<div class="emp-acts">${left
-        ? `<button class="act-btn" onclick="A.restoreUser('${u.id}')">复职</button>`
-        : `<button class="act-btn" onclick="A.editUser('${u.id}')">编辑</button>
-        <button class="act-btn ghost" onclick="A.resetPw('${u.id}')">重置密码</button>
-        <button class="act-btn danger" onclick="A.delUser('${u.id}')">离职</button>`}</div>` : ""}
-    </div>`).join("")
+  const filt = `<section class="group"><div class="card"><div class="filters">
+    <label class="field"><span>姓名</span><input class="in" id="emp-kw" type="search" value="${esc(f.kw)}" placeholder="姓名 / 手机号" autocomplete="off" oninput="A.setEmpKw(this.value)"></label>
+    <label class="field"><span>岗位</span>${selectHtml("emp-role", [["", "全部岗位"]].concat(roles.map(r => [r.k, r.label])), f.role, "A.setEmpFilter('role',this.value)")}</label>
+    <label class="field"><span>部门</span>${selectHtml("emp-dept", [["", "全部部门"]].concat(deptOptions().slice(1)), f.dept, "A.setEmpFilter('dept',this.value)")}</label>
+    <div class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
+      ${ed && !left ? `<button class="btn mini" onclick="A.addUser()">添加员工</button>` : ""}
+      <button class="btn ghost mini" ${filtering ? "" : "disabled"} onclick="A.resetEmpFilter()">重置</button></div></div>
+  </div></div></section>`;
+  const size = LIST_PAGE_SIZE;
+  return tabs + filt + `<section class="group"><div class="card">${pg.rows.length ? `<div class="tbl-wrap"><table class="tbl cv-tbl" data-card-cols="岗位,部门,手机号">
+      <thead><tr><th class="num">序号</th><th>员工姓名</th><th>性别</th><th>岗位</th><th>部门</th><th>手机号</th><th>入职时间</th>${ed ? "<th>操作</th>" : ""}</tr></thead>
+      <tbody>${pg.rows.map((u, i) => `<tr><td class="num">${(pg.page - 1) * size + i + 1}</td>
+        <td><b>${hl(u.name, kw)}</b>${u.id === me().id ? ` <span class="tag idle">我</span>` : ""}</td><td>${esc(u.gender || "—")}</td><td>${esc(u.roleLabel || u.role)}</td>
+        <td>${esc(u.deptName || "—")}</td><td class="num-l">${hl(u.phone, kw)}</td><td class="num-l">${esc(u.createdAt ? cnDay(u.createdAt) : "—")}</td>
+        ${ed ? `<td class="pay-ops">${left ? `<button class="act-btn" onclick="A.restoreUser('${u.id}')">复职</button>`
+    : `<button class="act-btn" onclick="A.editUser('${u.id}')">编辑</button> <button class="act-btn" onclick="A.resetPw('${u.id}')">重置密码</button>
+           <button class="act-btn danger" onclick="A.delUser('${u.id}')">离职</button>`}</td>` : ""}</tr>`).join("")}</tbody></table></div>`
     : filtering ? emptyHtml("没有匹配的员工", "search")
       : left ? emptyHtml("还没有离职员工", "employees")
-        : emptyHtml(ed ? "还没有员工，点上面「＋ 添加员工」" : "还没有员工", "employees")}</div>
-    ${pagerHtml(pg.total, pg.page, pg.pages, "A.setEmpPage")}
-  </section>`;
+        : emptyHtml(ed ? "还没有员工，点上面「添加员工」" : "还没有员工", "employees")}</div>
+    ${pagerHtml(pg.total, pg.page, pg.pages, "A.setEmpPage")}</section>`;
 }
+
+// 添加和编辑共用的几个格子
+const userFields = (u) => {
+  const req = `<span class="req">*</span>`;
+  return `<label class="m-field"><span>姓名${req}</span><input class="in" id="us-name" autocomplete="off" value="${esc(u.name || "")}" placeholder="员工姓名"></label>
+    <label class="m-field"><span>手机号${req}</span><input class="in" id="us-phone" inputmode="tel" maxlength="11" autocomplete="off" value="${esc(u.phone || "")}" placeholder="11 位，用来登录"></label>
+    <label class="m-field"><span>部门${(state.org.depts || []).length ? req : ""}</span>${selectHtml("us-dept", [["", "请选择"]].concat(deptOptions().slice(1)), u.deptId || "")}</label>
+    <label class="m-field"><span>岗位${req}</span>${selectHtml("us-role", roleOptionsFor(u), u.role)}</label>
+    <label class="m-field"><span>性别</span>${selectHtml("us-gender", [["", "不填"], ["男", "男"], ["女", "女"]], u.gender || "")}</label>`;
+};
+const readUserFields = () => {
+  const v = { name: val("us-name"), phone: val("us-phone"), deptId: val("us-dept") || null, role: val("us-role") || "worker", gender: val("us-gender") };
+  const miss = !v.name ? "请填写姓名" : !v.phone ? "请填写手机号" : !v.deptId && (state.org.depts || []).length ? "请选择部门" : "";
+  if (miss) toast(miss);
+  return miss ? null : v;
+};
 
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
 Object.assign(A, {
@@ -104,7 +109,7 @@ Object.assign(A, {
     const j = (state.joins || []).find(x => x.id === id); if (!j) return;
     modal({
       title: `通过 ${j.name} 的申请`, okText: "通过",
-      html: `<label class="m-field"><span>岗位</span>${selectHtml("jr-role", (state.roles || []).map(r => [r.k, r.label]), "worker")}</label>
+      html: `<label class="m-field"><span>岗位</span>${selectHtml("jr-role", roleChoices(), "worker")}</label>
         <label class="m-field"><span>部门</span>${selectHtml("jr-dept", deptOptions(), "")}</label>`,
       onOk: () => {
         const role = val("jr-role") || "worker", deptId = val("jr-dept") || null;
@@ -136,18 +141,14 @@ Object.assign(A, {
     });
   },
   setEmpPage(n) { state.emp.page = Math.max(1, n); render(); window.scrollTo(0, 0); },
-  changeRole(id, role) { run(() => api("PATCH", "/users/" + id, { role }), "已设置岗位"); },
   editUser(id) {
     const u = (state.users || []).find(x => x.id === id); if (!u) return;
     modal({
       title: "编辑员工", okText: "保存",
-      html: `<label class="m-field"><span>姓名</span><input class="in" id="eu-name" value="${esc(u.name)}"></label>
-        <label class="m-field"><span>手机号</span><input class="in" id="eu-phone" inputmode="tel" value="${esc(u.phone)}"></label>
-        <label class="m-field"><span>部门</span>${selectHtml("eu-dept", deptOptions(), u.deptId || "")}</label>`,
+      html: userFields(u),
       onOk: () => {
-        const name = val("eu-name"), phone = val("eu-phone");
-        if (!name || !phone) { toast("姓名和手机号都要填"); return false; }
-        run(() => api("PATCH", "/users/" + id, { name, phone, deptId: val("eu-dept") || null }), "已保存");
+        const v = readUserFields(); if (!v) return false;
+        run(() => api("PATCH", "/users/" + id, v), "已保存");
       }
     });
   },
@@ -159,23 +160,14 @@ Object.assign(A, {
     });
   },
   addUser() {
-    const roles = state.roles || [];
     modal({
       title: "添加员工", okText: "创建账号",
-      html: `<label class="m-field"><span>姓名<span class="req">*</span></span>
-          <input class="in" id="nu-name" autocomplete="off" placeholder="员工姓名"></label>
-        <label class="m-field"><span>手机号<span class="req">*</span></span>
-          <input class="in" id="nu-phone" inputmode="tel" maxlength="11" autocomplete="off" placeholder="11 位，用来登录"></label>
-        <label class="m-field"><span>岗位</span>${selectHtml("nu-role", roles.map(r => [r.k, r.label]), "worker")}</label>
-        <label class="m-field"><span>部门</span>${selectHtml("nu-dept", deptOptions(), "")}</label>
-        <label class="m-field"><span>初始密码</span><input class="in" id="nu-pass" value="123456"></label>`,
+      html: userFields({ role: "worker" }) + `<label class="m-field"><span>密码<span class="req">*</span></span><input class="in" id="us-pass" autocomplete="off" value="123456"></label>`,
       onOk: () => {
-        const name = val("nu-name"), phone = val("nu-phone");
-        if (!name || !phone) { toast("请填写姓名和手机号"); return false; }
-        const password = val("nu-pass") || "123456";
-        run(() => api("POST", "/users", {
-          name, phone, role: val("nu-role") || "worker", deptId: val("nu-dept") || null, password
-        }), `已添加，初始密码 ${password}`);
+        const v = readUserFields(); if (!v) return false;
+        const password = val("us-pass");
+        if (password.length < 4) { toast("密码至少 4 位"); return false; }
+        run(() => api("POST", "/users", Object.assign(v, { password })), `已添加，初始密码 ${password}`);
       }
     });
   },

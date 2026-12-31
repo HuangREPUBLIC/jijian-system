@@ -43,4 +43,11 @@ async function stripPrices(user, procs) {
   return procs.map((p) => priceHidden(p, user.role) ? Object.assign({}, p, { unit_price: null, prices: null }) : p);
 }
 
-module.exports = { jsonParseSafe, changeWhat, roleLabelWith, DEFAULT_FLAGS, getFlags, seesAllPrices, stripPrices };
+// 打点记录上的单价就是工资：别人的只有管薪资的人能看，自己的按工序「显示价格」来
+async function recordPrices(user, rows) {
+  if (A.can(user, "pay")) return rows;
+  const own = await stripPrices(user, rows);
+  return own.map((r) => (r.user_id === user.id ? r : Object.assign({}, r, { unit_price: null })));
+}
+
+module.exports = { jsonParseSafe, changeWhat, roleLabelWith, DEFAULT_FLAGS, getFlags, seesAllPrices, stripPrices, recordPrices };

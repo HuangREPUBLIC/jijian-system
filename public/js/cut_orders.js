@@ -1,5 +1,5 @@
 "use strict";
-// 生产管理：裁床单列表 / 按款式汇总、查看裁床单、修改 / 删除 / 复制。
+// 裁床单列表、查看 / 打印 / 复制 / 删除裁床单，以及生产管理的裁床查看、款式查看。
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.cutview = async () => {
@@ -53,63 +53,61 @@ LOADERS.prodcut = () => loadCutData(["overview", "list"]);
 LOADERS.prodstyle = () => loadCutData(["overview", "byStyle"]);
 
 /* ---- 页面渲染 ---- */
-/* ---------- 查看裁床单 ----------
- * 两张表：裁床汇总表（颜色×尺码件数矩阵）和裁床编菲表（每扎扎号+件数，按尺码分组，双列扎号/数量）。 */
+// 裁床编菲表：一行一层，每个尺码列下面是「扎号 | 数量」。查看页和打印裁床单共用，只是套的样式不同
+function cutGridRowsHtml(g) {
+  const sum = (list) => num(list.reduce((t, x) => t + (x ? x.qty : 0), 0));
+  return `<thead>
+      <tr><th rowspan="2">层号</th><th rowspan="2">颜色</th>${g.cols.map((z) => `<th colspan="2" class="cv-z">${esc(z)}</th>`).join("")}<th rowspan="2" class="num">合计</th></tr>
+      <tr>${g.cols.map(() => `<th class="num cv-no">扎号</th><th class="num">数量</th>`).join("")}</tr></thead>
+    <tbody>${g.rows.map((r, i) => `<tr><td>${esc(r.vatNo || (g.legacy ? "—" : String(i + 1)))}</td><td>${esc(r.color)}</td>
+      ${g.cells[i].map((x) => (x ? `<td class="num cv-no">${x.bundle_no}</td><td class="num">${num(x.qty)}</td>` : `<td class="cv-no"></td><td></td>`)).join("")}
+      <td class="num"><b>${sum(g.cells[i])}</b></td></tr>`).join("")}</tbody>
+    <tfoot><tr><td></td><td>合计</td>${g.cols.map((_, c) => `<td class="cv-no"></td><td class="num"><b>${sum(g.cells.map((l) => l[c]))}</b></td>`).join("")}
+      <td class="num"><b>${sum(g.cells.flat())}</b></td></tr></tfoot>`;
+}
+// 颜色 × 尺码 汇总：同一个颜色、尺码加了好几行好几列时，这里合成一格
+function cutSumRowsHtml(sm) {
+  return `<thead><tr><th>颜色</th>${sm.sizes.map((z) => `<th class="num">${esc(z)}</th>`).join("")}<th class="num">合计</th></tr></thead>
+    <tbody>${sm.colors.map((c) => `<tr><td>${esc(c)}</td>
+      ${sm.sizes.map((z) => `<td class="num">${num((sm.matrix[c] || {})[z] || 0)}</td>`).join("")}
+      <td class="num"><b>${num(sm.colorTotals[c] || 0)}</b></td></tr>`).join("")}</tbody>
+    <tfoot><tr><td>合计</td>${sm.sizes.map((z) => `<td class="num"><b>${num(sm.sizeTotals[z] || 0)}</b></td>`).join("")}
+      <td class="num"><b>${num(sm.total)}</b></td></tr></tfoot>`;
+}
+
+/* ---------- 查看裁床单 ---------- */
 function vCutView() {
   const d = state.cv;
   if (!d) return skeletonHtml(4);
-  const { order: o, bundles, processes, summary: sm } = d;
-
-  // 编菲表：先按 (颜色,尺码) 把扎归堆，同一格里可能有好几扎，列数取最多的那一格
-  const byCell = {};
-  bundles.forEach(b => (byCell[b.color + "|" + b.size] || (byCell[b.color + "|" + b.size] = [])).push(b));
-  const maxPer = Math.max(1, ...Object.values(byCell).map(a => a.length));
-
-  return `<section class="group"><div class="card style-card">
-      ${orderHeadHtml(o, kv("款名", esc(o.style_name || "—")) + kv("床次", o.bed_no)
-        + kv("总扎数", num(o.total_bundles)) + kv("总件数", num(o.total_qty)) + datesCell(o))}
-      ${processes.length ? `<div class="sc-procline">
-        <span class="sc-k">工序（${processes.length} 道）</span>
-        <span class="sc-v">${processes.map(p => esc(p.name) + (p.unit_price !== null ? ` ${priceText(p.unit_price)}元` : "")).join(" · ")}</span>
-      </div>` : ""}
+  const { order: o, bundles, processes, summary: sm, grid } = d;
+  const tab = (k, label) => `<button class="${state.cvTab === k ? "on" : ""}" onclick="A.setCvTab('${k}')">${label}</button>`;
+  const info = [["床次", o.bed_no], ["床ID", o.seq], ["裁床日期", o.cut_date], ["发货时间", o.ship_date], ["客户名称", o.customer],
+    ["制单号", o.doc_no], ["订单号", o.order_no], ["锅号", o.pot_no], ["公司名称", o.company_name],
+    ["总扎数", num(o.total_bundles)], ["总件数", num(o.total_qty)], ["菲票备注", o.ticket_note], ["款式备注", o.bed_note]];
+  const body = state.cvTab === "sum" ? `<table class="tbl cv-tbl">${cutSumRowsHtml(sm)}</table>`
+    : state.cvTab === "list" ? `<table class="tbl cv-tbl">
+        <thead><tr><th class="num">扎号</th><th class="num">菲票编号</th><th class="num">层号</th><th>颜色</th><th>尺码</th><th class="num">件数</th></tr></thead>
+        <tbody>${bundles.map((b) => `<tr><td class="num">${b.bundle_no}</td><td class="num">${b.ticket_no}</td><td class="num">${esc(b.vat_no || String(b.bundle_no))}</td>
+          <td>${esc(b.color || "—")}</td><td>${esc(b.size || "—")}</td><td class="num">${num(b.qty)}</td></tr>`).join("")}</tbody></table>`
+    : `<table class="tbl cv-tbl cv-grid">${cutGridRowsHtml(grid)}</table>`;
+  return `<section class="group"><div class="card">
+      <div class="cv-head">${styleThumbHtml(o.style_id, o.style_image)}
+        <div class="cv-title"><b>${esc(o.style_code || "—")}</b><span>${esc(o.style_name || "")}</span></div>
+        <div class="cv-acts">
+          <button class="btn mini" onclick="go('cutprogress','${o.id}')">查看生产进度</button>
+          ${can("cut.print") ? `<button class="btn ghost mini" onclick="go('cutprint','${o.id}')">打印菲票</button>
+            <button class="btn ghost mini" onclick="A.printCutSheet('${o.id}')">打印裁床单</button>` : ""}
+          ${can("cut.create") ? `<button class="btn ghost mini" onclick="A.coCopy('${o.id}')">复制</button>` : ""}
+          ${can("cut.edit") ? `<button class="btn ghost mini" onclick="go('cutedit','${o.id}')">修改</button>` : ""}
+          ${can("cut.delete") ? `<button class="btn ghost danger mini" onclick="A.delCutOrderFrom('${o.id}')">删除</button>` : ""}
+        </div></div>
+      <dl class="cv-info">${info.map(([k, v]) => `<div><dt>${k}</dt><dd>${esc(v === null || v === undefined || v === "" ? "—" : String(v))}</dd></div>`).join("")}
+        <div class="wide"><dt>工序（${processes.length} 道）</dt><dd>${processes.map((p) => esc(p.name) + (p.unit_price !== null ? ` ${priceText(p.unit_price)}元` : "")).join(" · ") || "—"}</dd></div></dl>
     </div></section>
-
     <section class="group">
-      <div class="group-title">裁床汇总表</div>
-      <div class="card"><div class="tbl-wrap matrix"><table class="tbl mx-tbl">
-        <tr><th class="mx-head">颜色/尺码</th><th class="num">颜色合计</th>${sm.sizes.map(z => `<th class="num">${esc(z)}</th>`).join("")}</tr>
-        ${sm.colors.map(c => `<tr><th class="mx-head">${esc(c)}</th>
-          <td class="num">${num(sm.colorTotals[c] || 0)}</td>
-          ${sm.sizes.map(z => `<td class="num">${num((sm.matrix[c] || {})[z] || 0)}</td>`).join("")}</tr>`).join("")}
-        <tr><th class="mx-head">尺码合计</th><td class="num">${num(sm.total)}</td>
-          ${sm.sizes.map(z => `<td class="num">${num(sm.sizeTotals[z] || 0)}</td>`).join("")}</tr>
-      </table></div></div>
-    </section>
-
-    <section class="group">
-      <div class="group-title">裁床编菲表</div>
-      <div class="card"><div class="tbl-wrap matrix"><table class="tbl mx-tbl">
-        <tr><th class="mx-head" rowspan="2">颜色/尺码</th>
-          ${sm.sizes.map(z => `<th colspan="${maxPer * 2}">${esc(z)}</th>`).join("")}</tr>
-        <tr>${sm.sizes.map(() => Array.from({ length: maxPer }, () => `<th class="num">扎号</th><th class="num">数量</th>`).join("")).join("")}</tr>
-        ${sm.colors.map(c => `<tr><th class="mx-head">${esc(c)}</th>
-          ${sm.sizes.map(z => {
-            const arr = byCell[c + "|" + z] || [];
-            return Array.from({ length: maxPer }, (_, i) => arr[i]
-              ? `<td class="num">${arr[i].bundle_no}</td><td class="num">${num(arr[i].qty)}</td>`
-              : `<td></td><td></td>`).join("");
-          }).join("")}</tr>`).join("")}
-      </table></div></div>
-    </section>
-
-    <section class="group"><div class="btn-row" style="padding-left:0;padding-right:0">
-      <button class="btn block" onclick="go('cutprogress','${o.id}')">查看生产进度</button>
-      ${can("cut.print") ? `<button class="btn ghost block" onclick="go('cutprint','${o.id}')">打印菲票</button>` : ""}
-    </div>
-    ${can("cut.edit") || can("cut.delete") ? `<div class="btn-row" style="padding-left:0;padding-right:0">
-      <button class="btn ghost block" onclick="A.editCutOrderFrom('${o.id}')">修改裁床单</button>
-      <button class="btn ghost danger block" onclick="A.delCutOrderFrom('${o.id}')">删除这张裁床单</button>
-    </div>` : ""}</section>`;
+      <div class="seg">${tab("grid", "裁床编菲表")}${tab("sum", "颜色尺码汇总")}${tab("list", "菲票明细")}</div>
+      <div class="card"><div class="tbl-wrap">${body}</div></div>
+    </section>`;
 }
 
 /* ---------- 裁床单列表 / 裁床查看 / 款式查看 ----------
@@ -129,7 +127,7 @@ function cutFilterHtml(ph) {
       <label class="field"><span>交货日期</span><div class="dr-pair">
         ${d("co-sfrom", co.shipFrom, "shipFrom")}<span class="dr-sep">~</span>${d("co-sto", co.shipTo, "shipTo")}</div></label>
       <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
-        <button class="btn mini" onclick="A.applyCoFilter()">搜索</button>
+        <button class="btn ghost mini" onclick="A.applyCoFilter()">搜索</button>
         <button class="btn ghost mini" onclick="A.resetCoFilter()">重置</button></div></label>
     </div></div></section>`;
 }
@@ -210,11 +208,10 @@ function vCutOrders() {
       <label class="field"><span>客户名称</span>
         <input class="in" id="cf-cust" value="${esc(co.customerKw)}" placeholder="请输入客户名称" onchange="A.setCutKw('customerKw',this.value)"></label>
       <label class="field"><span class="lab-gap">&nbsp;</span><div class="filter-acts">
-        <button class="btn mini" onclick="A.applyCutKw()">搜索</button>
+        <button class="btn ghost mini" onclick="A.applyCutKw()">搜索</button>
         <button class="btn ghost mini" onclick="A.resetCutKw()">重置</button></div></label>
     </div></div></section>
-    ${can("cut.create") ? `<section class="group"><div class="btn-row" style="padding-left:0;padding-right:0">
-      <button class="btn" onclick="go('styles')">＋ 录入裁床明细</button></div></section>` : ""}`;
+    ${can("cut.create") ? `<div class="tool-row"><button class="btn" onclick="go('styles')">＋ 录入裁床明细</button></div>` : ""}`;
 
   const list = co.list;
   if (list === null) return head + skeletonHtml(5);
@@ -242,12 +239,12 @@ function vCutOrders() {
       ${can("cut.print") ? `<button class="act-btn ghost" onclick="go('cutprint','${o.id}')">打印菲票</button>
         <button class="act-btn ghost" onclick="A.printCutSheet('${o.id}')">打印裁床单</button>` : ""}
       ${can("cut.create") ? `<button class="act-btn ghost" onclick="A.coCopy('${o.id}')">复制</button>` : ""}
-      ${can("cut.edit") ? `<button class="act-btn ghost" onclick="A.editCutOrder('${o.id}')">修改</button>` : ""}
+      ${can("cut.edit") ? `<button class="act-btn ghost" onclick="go('cutedit','${o.id}')">修改</button>` : ""}
       ${can("cut.delete") ? `<button class="act-btn danger" onclick="A.delCutOrder('${o.id}')">删除</button>` : ""}
     </td></tr>`;
 
   const COLS = ["序号", "款图", "类型", "床ID", "床次", "款名", "款号", "客户名称",
-    "扎数", "数量", "交货日期", "裁床日期", "裁床备注", "操作"];
+    "扎数", "数量", "交货日期", "裁床日期", "款式备注", "操作"];
   return head + `<section class="group">
     <div class="card"><div class="tbl-wrap"><table class="tbl cut-tbl">
       <thead><tr>${COLS.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
@@ -265,7 +262,7 @@ function vProdCut() {
 }
 
 /* ---------- 生产管理 › 款式查看 ----------
- * 一个款一行。点「查看进度」＝带着这个款号回「裁床查看」，看它底下那几张单各做到哪了。 */
+ * 一个款一行。点「查看进度」看这个款所有单合起来的颜色 × 尺码进度，里面能再跳去看每张单。 */
 function vProdStyle() {
   const co = state.co, list = co.byStyle;
   const head = cutOverviewHtml() + cutFilterHtml("款号 / 款名");
@@ -277,7 +274,6 @@ function vProdStyle() {
   const COLS = ["序号", "款图", "款号", "款名", "裁床次数", "裁床件数", "已完成件数", "进度", "最近裁床日期", "操作"];
   const row = (x, i) => {
     const pct = x.total_qty > 0 ? Math.round(x.completed_qty / x.total_qty * 100) : 0;
-    const code = esc(x.style_code || x.style_name || "");
     return `<tr>
       <td class="num">${(pg.page - 1) * LIST_PAGE_SIZE + i + 1}</td>
       <td class="co-thumb">${styleThumbHtml(x.style_id, x.style_image)}</td>
@@ -288,7 +284,7 @@ function vProdStyle() {
       <td class="num">${num(x.completed_qty)}</td>
       <td class="pc-prog"><div class="pbar"><i style="width:${pct}%"></i></div><span class="num">${pct}%</span></td>
       <td class="num">${esc(x.last_cut_date || "—")}</td>
-      <td class="pay-ops"><button class="act-btn" onclick="A.prodStyleDrill('${code}')">查看进度</button></td>
+      <td class="pay-ops"><button class="act-btn" onclick="A.styleProgModal('${x.style_id}')">查看进度</button></td>
     </tr>`;
   };
   return head + `<section class="group"><div class="sum-bar four">
@@ -317,25 +313,10 @@ function confirmDelCutOrder(o, onDeleted) {
 
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
 Object.assign(A, {
-  // 从「查看裁床单」进来时 state.co.list 可能是空的（没经过生产管理页），
-  // 所以这两个包一层：先保证列表里有这张单的数据，再复用原来的弹窗
-  async ensureCoOrder(id) {
-    if ((state.co.list || []).some((o) => o.id === id)) return;
-    if (state.cv && state.cv.order && state.cv.order.id === id) { state.co.list = [...(state.co.list || []), state.cv.order]; return; }
-    try {
-      const r = await api("GET", "/cut-orders?limit=200");
-      state.co.list = r.list || [];
-    } catch (e) { /* 拉不到就退回用详情页已有的数据 */ }
-    if (!(state.co.list || []).some((o) => o.id === id) && state.cv) {
-      state.co.list = [...(state.co.list || []), state.cv.order];
-    }
-  },
-  async editCutOrderFrom(id) { await A.ensureCoOrder(id); A.editCutOrder(id); },
-  async delCutOrderFrom(id) {
-    await A.ensureCoOrder(id);
-    const o = (state.co.list || []).find((x) => x.id === id);
-    confirmDelCutOrder(o, async () => {
-      // 删完这张单，详情页已经没有东西可看了，回生产管理列表
+  setCvTab(k) { state.cvTab = k; render(); },
+  delCutOrderFrom(id) {
+    confirmDelCutOrder(state.cv && state.cv.order, async () => {
+      // 删完这张单，详情页已经没有东西可看了，回裁床单列表
       try { await api("DELETE", "/cut-orders/" + id); toast("已删除"); go("cutorders"); }
       catch (e) { toast((e && e.error) || "删除失败"); }
     });
@@ -378,15 +359,12 @@ Object.assign(A, {
     loadView("cutorders").then(render).catch((e) => { render(); toast((e && e.error) || "加载失败"); });
   },
 
-  // 打印裁床单：裁床汇总表（颜色×尺码）+ 裁床编菲表（每扎扎号/数量），跟「查看裁床单」同一份数据
+  // 打印裁床单：裁床汇总表（颜色×尺码）+ 裁床编菲表（一行一层），跟「查看裁床单」同一份数据
   async printCutSheet(id) {
     let d;
     try { d = await api("GET", "/cut-orders/" + id); }
     catch (e) { return toast((e && e.error) || "取数据失败"); }
-    const { order: o, bundles, summary: sm } = d;
-    const byCell = {};
-    bundles.forEach((b) => (byCell[b.color + "|" + b.size] || (byCell[b.color + "|" + b.size] = [])).push(b));
-    const maxPer = Math.max(1, ...Object.values(byCell).map((a) => a.length));
+    const { order: o, summary: sm, grid } = d;
     const kv = (k, v) => `<span class="rp-kvi"><b>${esc(k)}</b> ${esc(v === null || v === undefined || v === "" ? "—" : String(v))}</span>`;
     setPageSize("A4 landscape", "0");     // 编菲表列多，横向才放得下
     $("print-root").className = "tpl-report";
@@ -394,34 +372,16 @@ Object.assign(A, {
       <h1 class="rp-title">${esc(o.company_name || COMPANY_NAME)} · 裁床单</h1>
       <div class="rp-meta">${kv("床ID", o.seq)}${kv("床次", o.bed_no)}${kv("款号", o.style_code)}
         ${kv("款名", o.style_name)}${kv("客户", o.customer)}${kv("制单号", o.doc_no)}
-        ${kv("裁床日期", o.cut_date)}${kv("交货日期", o.ship_date)}
+        ${kv("订单号", o.order_no)}${kv("锅号", o.pot_no)}
+        ${kv("裁床日期", o.cut_date)}${kv("发货时间", o.ship_date)}
         ${kv("总扎数", num(o.total_bundles))}${kv("总件数", num(o.total_qty))}</div>
-      ${o.bed_note ? `<div class="rp-sub">裁床备注：${esc(o.bed_note)}</div>` : ""}
+      ${o.bed_note ? `<div class="rp-sub">款式备注：${esc(o.bed_note)}</div>` : ""}
 
       <h2 class="rp-h2">裁床汇总表</h2>
-      <table class="rp-tbl">
-        <thead><tr><th>颜色 \\ 尺码</th>${sm.sizes.map((z) => `<th class="num">${esc(z)}</th>`).join("")}<th class="num">合计</th></tr></thead>
-        <tbody>${sm.colors.map((c) => `<tr><th>${esc(c)}</th>
-          ${sm.sizes.map((z) => `<td class="num">${num((sm.matrix[c] || {})[z] || 0)}</td>`).join("")}
-          <td class="num">${num(sm.colorTotals[c] || 0)}</td></tr>`).join("")}</tbody>
-        <tfoot><tr><th>合计</th>${sm.sizes.map((z) => `<th class="num">${num(sm.sizeTotals[z] || 0)}</th>`).join("")}
-          <th class="num">${num(sm.total)}</th></tr></tfoot>
-      </table>
+      <table class="rp-tbl">${cutSumRowsHtml(sm)}</table>
 
       <h2 class="rp-h2">裁床编菲表</h2>
-      <table class="rp-tbl">
-        <thead>
-          <tr><th rowspan="2">颜色 \\ 尺码</th>${sm.sizes.map((z) => `<th colspan="${maxPer * 2}" class="num">${esc(z)}</th>`).join("")}</tr>
-          <tr>${sm.sizes.map(() => Array.from({ length: maxPer }, () => `<th class="num">扎号</th><th class="num">数量</th>`).join("")).join("")}</tr>
-        </thead>
-        <tbody>${sm.colors.map((c) => `<tr><th>${esc(c)}</th>
-          ${sm.sizes.map((z) => {
-            const arr = byCell[c + "|" + z] || [];
-            return Array.from({ length: maxPer }, (_, i) => arr[i]
-              ? `<td class="num">${arr[i].bundle_no}</td><td class="num">${num(arr[i].qty)}</td>`
-              : `<td></td><td></td>`).join("");
-          }).join("")}</tr>`).join("")}</tbody>
-      </table>
+      <table class="rp-tbl">${cutGridRowsHtml(grid)}</table>
       <div class="rp-sign">裁剪：__________　核对：__________　日期：__________</div>
     </div>`;
     window.print();
@@ -444,66 +404,52 @@ Object.assign(A, {
     state.co.prodPage = Math.max(1, n);
     run(() => Promise.resolve()); window.scrollTo(0, 0);
   },
-  // 款式查看点「查看进度」：把款号填进筛选框，跳到裁床查看看它底下的单
-  prodStyleDrill(code) {
-    Object.assign(state.co, { kw: code, list: null, prodPage: 1 });
-    go("prodcut");
-  },
-
-  // 手机上四个操作按钮排不下，把"修改/删除"收进这个二级弹层，跟参考系统一致
-  coMore(id) {
-    const o = (state.co.list || []).find(x => x.id === id);
-    if (!o) return;
-    modal({
-      title: `床次 ${o.bed_no} · ${o.style_code || o.style_name}`,
-      html: `<div class="card" style="margin-top:0">
-        <button class="row-item tap w-row" onclick="A.modalCancel();A.editCutOrder('${id}')">
-          <div class="row-main"><div class="row-label">修改裁床单</div>
-            <div class="row-sub">改制单号 / 客户 / 日期 / 备注</div></div></button>
-        <button class="row-item tap w-row" onclick="A.modalCancel();A.delCutOrder('${id}')">
-          <div class="row-main"><div class="row-label" style="color:var(--bad-ink)">删除裁床单</div>
-            <div class="row-sub">删除后这张单的进度也一并看不到了</div></div></button>
-      </div>`,
-      cancelOnly: true, cancelText: "取消"
-    });
-  },
-  async editCutOrder(id) {
-    const o = (state.co.list || []).find(x => x.id === id);
-    if (!o) return;
-    const F = [["docNo", "制单号", o.doc_no], ["customer", "客户", o.customer],
-      ["orderNo", "订单号", o.order_no], ["cutDate", "裁床日期", o.cut_date],
-      ["shipDate", "发货日期", o.ship_date], ["bedNote", "床次备注", o.bed_note],
-      ["ticketNote", "菲票备注", o.ticket_note], ["companyName", "公司名称", o.company_name]];
-    modal({
-      title: "修改裁床单",
-      html: `<div class="card" style="margin-top:0">${F.map(([k, label, v]) => `
-        <label class="field"><span>${esc(label)}</span>
-          <input class="in" id="ce-${k}" value="${esc(v || "")}"></label>`).join("")}</div>`,
-      okText: "保存",
-      onOk: () => {
-        const body = {};
-        F.forEach(([k]) => { const el = $("ce-" + k); if (el) body[k] = el.value.trim(); });
-        run(() => api("PATCH", "/cut-orders/" + id, body), "已保存");
-        return true;
-      }
-    });
-  },
   delCutOrder(id) {
     const o = (state.co.list || []).find(x => x.id === id);
     confirmDelCutOrder(o, () => run(() => api("DELETE", "/cut-orders/" + id), "已删除"));
   },
-  coCopy(id) {
-    const o = (state.co.list || []).find(x => x.id === id);
+  // 复制裁床单：把单头和裁床表带进编菲表单，改完点保存才真的建单
+  async coCopy(id) {
+    let d;
+    try { d = await api("GET", "/cut-orders/" + id); }
+    catch (e) { return toast((e && e.error) || "取裁床单失败"); }
+    const o = d.order;
+    const opt = (v, label, sub, on) => `<label class="row-item tap"><input type="radio" name="co-cp" value="${v}" ${on ? "checked" : ""}
+        onchange="A.coCopyMode(this.value)"><span class="row-main"><span class="row-label">${label}</span><span class="row-sub">${sub}</span></span></label>`;
     modal({
-      title: "复制成新床次", input: true, value: o ? String((o.bed_no || 0) + 1) : "",
-      okText: "复制",
-      onOk: (v) => {
-        const bedNo = Number(v);
-        if (!(bedNo > 0)) { toast("请填写新的床次"); return false; }
-        // 复制会重新取一批菲票号：复制出来的是另一批实体票，不能跟原单同号
-        run(() => api("POST", `/cut-orders/${id}/copy`, { bedNo }), "已复制");
+      title: `复制裁床单 · ${o.style_code || o.style_name || ""} 床次 ${o.bed_no}`, okText: "下一步",
+      html: `<div class="card" style="margin-top:0">
+        ${opt("same", "复制到本款", "还是这个款式，床次自动往后排", true)}
+        ${opt("old", "复制到旧款", "换成另一个已有的款式")}
+        ${can("style.create") ? opt("new", "复制成新款", "先照这个款式建一个新款号，再编菲") : ""}
+        <div class="field" id="co-cp-pick" hidden><span>选择款式<span class="req">*</span></span>
+          <input class="in" id="co-cp-kw" placeholder="输入款号或款名查找" autocomplete="off" oninput="A.coCopyFind()">
+          <div class="co-cp-list" id="co-cp-list"></div></div></div>`,
+      onOk: () => {
+        const mode = (document.querySelector('input[name="co-cp"]:checked') || {}).value;
+        if (mode === "new") { A.copyStyle(o.style_id, d); return true; }
+        const to = mode === "old" ? (document.querySelector('input[name="co-cp-st"]:checked') || {}).value : o.style_id;
+        if (!to) { toast("请选择要复制到哪个款式"); return false; }
+        // 换了款式，客户按新款式的来
+        state.cfSeed = to === o.style_id ? d : Object.assign({}, d, { order: Object.assign({}, o, {
+          customer: ((A._cpStyles || []).find((x) => x.id === to) || {}).customer || "" }) });
+        go("cutform", to);
         return true;
       }
     });
+    A._cpSkip = o.style_id;
+  },
+  async coCopyMode(mode) {
+    $("co-cp-pick").hidden = mode !== "old";
+    if (mode !== "old") return;
+    try { A._cpStyles = (await api("GET", "/styles")).styles || []; A.coCopyFind(); }
+    catch (e) { toast((e && e.error) || "取款式失败"); }
+  },
+  coCopyFind() {
+    const box = $("co-cp-list"); if (!box) return;
+    const list = rankFilter((A._cpStyles || []).filter((x) => x.id !== A._cpSkip), val("co-cp-kw"), (x) => [x.code, x.name]);
+    box.innerHTML = list.slice(0, 50).map((x) => `<label class="row-item tap"><input type="radio" name="co-cp-st" value="${esc(x.id)}">
+      <span class="row-main"><span class="row-label">${esc(x.code || "—")}</span><span class="row-sub">${esc(x.name || "")}</span></span></label>`).join("")
+      || `<p class="empty">没有找到款式</p>`;
   },
 });

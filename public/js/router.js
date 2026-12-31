@@ -9,13 +9,12 @@ const SUB_VIEWS = { processes: "home", styles: "home", styleprocs: "styles", sca
   cutstat: "home", yield: "home", prodcut: "home", prodstyle: "home",
   admin: "home", roles: "home", depts: "home", roleauth: "roles",
   colors: "home", sizes: "home", flags: "home", oplog: "home", tickdesign: "home",
-  cutorders: "home", cutform: "styles", cutview: "cutorders", cutprint: "cutorders",
-  cutprogress: "prodcut", bundleprogress: "cutprogress", procprogress: "cutprogress" };
+  cutorders: "home", cutform: "styles", cutedit: "cutorders", cutview: "cutorders", cutprint: "cutorders",
+  cutprogress: "prodcut" };
 const VIEW_SET = { home: 1, scan: 1, scanproxy: 1, mine: 1, admin: 1, processes: 1, styles: 1, styleprocs: 1,
-  prodcut: 1, prodstyle: 1, tickdesign: 1, payroll: 1, settlements: 1, paybed: 1, paydetail: 1, payflow: 1, notifs: 1, cutstat: 1, yield: 1, roles: 1, depts: 1, roleauth: 1, colors: 1, sizes: 1, flags: 1, oplog: 1, cutorders: 1, cutform: 1, cutview: 1, cutprint: 1,
-  cutprogress: 1, bundleprogress: 1, procprogress: 1 };
+  prodcut: 1, prodstyle: 1, tickdesign: 1, payroll: 1, settlements: 1, paybed: 1, paydetail: 1, payflow: 1, notifs: 1, cutstat: 1, yield: 1, roles: 1, depts: 1, roleauth: 1, colors: 1, sizes: 1, flags: 1, oplog: 1, cutorders: 1, cutform: 1, cutedit: 1, cutview: 1, cutprint: 1, cutprogress: 1 };
 // 这几个页面离了 id 没东西可看，URL 里缺 id 时退回上级
-const NEEDS_ID = { roleauth: 1, styleprocs: 1, cutform: 1, cutview: 1, cutprint: 1, cutprogress: 1, bundleprogress: 1, procprogress: 1 };
+const NEEDS_ID = { roleauth: 1, styleprocs: 1, cutform: 1, cutedit: 1, cutview: 1, cutprint: 1, cutprogress: 1 };
 
 // history.back() 是异步的，紧跟着的历史操作要排到它完成之后，H.exec 负责排队
 const H = {
@@ -102,8 +101,8 @@ document.addEventListener("keydown", (e) => {
 
 // 离了 id 就换内容的页：换到另一张单 / 另一扎时先清掉上一份，不然会先看到别人的数据再跳成自己的
 const DETAIL_CLEAR = {
-  cutview() { state.cv = null; }, cutprogress() { state.pg = null; }, bundleprogress() { state.bp = null; },
-  procprogress() { state.pr = null; }, cutprint() { state.cp = null; }, payflow() { state.rep.detail = null; }
+  cutview() { state.cv = null; }, cutprogress() { state.pg = null; state.pgUi = { tab: "bundle", kw: "", page: 1, open: {} }; },
+  cutprint() { state.cp = null; }, payflow() { state.rep.detail = state.rep.beds = null; }
 };
 const detailId = {};     // 每个详情页上次看的是哪个 id
 let navSeq = 0;          // 每次换页 +1，晚回来的旧请求靠它认出自己已经过期
@@ -119,6 +118,7 @@ function go(v, id, opt) {
   if (!VIEW_SET[v]) { v = "home"; id = null; }
   // 只读账号就算拿到深链接也进不了编菲表单（后端也会拒，这里只是不让人白填一遍）
   if (v === "cutform" && me() && !can("cut.create")) { v = "styles"; id = null; }
+  if (v === "cutedit" && me() && !can("cut.edit")) v = "cutview";
   id = id || null;
   // 筛选框里打了字还没提交就换页：先让它在原来那页提交完。等换页拆节点时才触发，会画到一半又画一遍然后报错
   if (document.activeElement) document.activeElement.blur();

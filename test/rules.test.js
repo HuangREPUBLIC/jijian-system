@@ -38,20 +38,35 @@ const DAY = "2026-03-10", RANGE = "from=2026-03-01&to=2026-03-31";
   const saveProcs = (items) => call("PUT", `/styles/${style.id}/processes`, adm.t, { items });
   const sp = (await saveProcs([{ name: "上领", unitPrice: 0.1176, showPrice: true }, { name: "暗价", unitPrice: 9.9, showPrice: false }])).j.list;
   const order = (bedNo, extra) => call("POST", "/cut-orders", adm.t, Object.assign({
-    styleId: style.id, bedNo, cutDate: DAY, colors: ["黑"], sizes: ["S", "M"],
-    cells: { "黑|S": { input: 100, bundles: 1 }, "黑|M": { input: 50, bundles: 1 } }
+    styleId: style.id, bedNo, cutDate: DAY, rows: [{ color: "黑" }], cols: ["S", "M"],
+    cells: [[{ qty: 100 }, { qty: 50 }]]
   }, extra));
   const o1 = (await order(1)).j.order, o2 = (await order(2)).j.order;
   const detail = async (id) => (await call("GET", "/cut-orders/" + id, adm.t)).j;
   const d1 = await detail(o1.id), d2 = await detail(o2.id);
   const scan = (d, b, p, who = w) => call("POST", "/scan", who.t, { ticketNo: d.bundles[b].ticket_no, orderProcessId: d.processes[p].id, date: DAY });
 
+  // —— 整表修改不能绕过「改件数」「删扎」的权限；管理员岗位只有管理员能给 ——
+  const onlyEdit = await mkRole("只改单头", ["cut", "cut.edit"], "13500000007");
+  const boss = await mkRole("能管员工", ["staff", "staff.edit"], "13500000008");
+  const sheet = async (t, change) => {
+    const d = await detail(o2.id), cells = d.grid.cells.map((r) => r.map((x) => x && { id: x.id, qty: x.qty }));
+    change(cells);
+    return (await call("PATCH", "/cut-orders/" + o2.id, t, { rev: d.rev, rows: d.grid.rows, cols: d.grid.cols, startNo: d.grid.startNo, cells, bedNote: "规矩" })).status;
+  };
+  ok(await sheet(onlyEdit.t, () => {}) === 200, "只有「修改裁床单」权限也能改单头");
+  ok(await sheet(onlyEdit.t, (c) => { c[0][0].qty = 90; }) === 403 && await sheet(onlyEdit.t, (c) => { c[0][1] = null; }) === 403, "没有对应权限，整表修改里也不能改件数、删扎");
+  ok(await sheet(cutter.t, (c) => { c[0][0].qty = 90; }) === 200 && await sheet(cutter.t, (c) => { c[0][0].qty = 100; }) === 200, "有「修改裁床件数」权限的能改件数");
+  ok((await call("PATCH", "/users/" + boss.id, boss.t, { role: "admin" })).status === 403, "管员工的人不能把自己改成管理员");
+  ok((await call("POST", "/users", boss.t, { name: "假管理员", phone: "13500000009", role: "admin" })).status === 403
+    && (await call("POST", `/users/${adm.id}/reset-password`, boss.t, {})).status === 403
+    && (await call("DELETE", "/users/" + adm.id, boss.t)).status === 403, "也不能新建管理员、重置或删除管理员账号");
+  ok((await call("PATCH", "/users/" + w2.id, boss.t, { role: "worker" })).status === 200, "普通员工照常能改");
+
   // —— 隐藏的工价：每个带工价的接口都要剥 ——
   const hidden = (list) => list.length === 2 && list[0].unit_price === 0.1176 && list[1].unit_price === null;
   ok(hidden((await call("GET", "/cut-orders/" + o1.id, w.t)).j.processes), "裁床单详情剥掉隐藏工价");
   ok(hidden((await call("GET", `/cut-orders/${o1.id}/progress`, w.t)).j.processes), "进度接口剥掉隐藏工价");
-  ok(hidden((await call("GET", `/cut-orders/${o1.id}/process-progress`, w.t)).j.processes), "工序进度接口剥掉隐藏工价");
-  ok(hidden((await call("GET", "/bundles/" + d1.bundles[0].id, w.t)).j.processes), "扫扎接口剥掉隐藏工价");
   ok(hidden((await call("GET", `/styles/${style.id}/processes`, w.t)).j.list), "款式工序剥掉隐藏工价");
   const total = async (t) => (await call("GET", "/styles", t)).j.styles.find((s) => s.id === style.id).total_price;
   ok(await total(w.t) === null && await total(adm.t) > 10, "款式总工价会倒推出隐藏的那道，计件工看不到");
@@ -69,6 +84,12 @@ const DAY = "2026-03-10", RANGE = "from=2026-03-01&to=2026-03-31";
   ok(s2.j.record.unit_price === null && s1.j.record.unit_price === 0.1176, "打完点返回的记录也不带隐藏工价");
   ok(s1.status === 200, "计件工扫扎打点");
   ok((await scan(d1, 0, 0, w2)).status === 400, "同一扎同一道工序别人不能再打");
+  const scansOf = async (t) => (await call("GET", `/cut-orders/${o1.id}/progress`, t)).j.bundles[0].scans;
+  await call("PATCH", "/scan/" + s1.j.record.id, adm.t, { qty: 99, note: "规矩工人数错了" });
+  const sOther = await scansOf(w2.t), sMine = await scansOf(w.t);
+  ok(sOther.length === 2 && sOther.every((s) => s.name === null && s.price === null && s.note === null), "计件工在进度里看不到别人的名字、单价和备注");
+  ok(sMine.every((s) => s.name === "规矩工人") && sMine.find((s) => s.id === s1.j.record.id).price === 0.1176, "自己的那几条看得到");
+  await call("PATCH", "/scan/" + s1.j.record.id, adm.t, { qty: 100 });
   const mine = (await call("GET", `/scan-all?month=2026-03`, w.t)).j.records;
   const dark = mine.find((r) => r.process_name === "暗价");
   ok(dark.amount === null && dark.unit_price === null, "打点记录里隐藏工价的那条不带金额");
@@ -112,6 +133,13 @@ const DAY = "2026-03-10", RANGE = "from=2026-03-01&to=2026-03-31";
   ok(list.count >= 2 && list.total >= paid - 0.005, "结算记录带总笔数和总金额");
 
   // —— 改工序、同步到裁床单：同一道工序还是同一个 id ——
+  ok((await get(`/styles/${style.id}/processes`)).list.find((x) => x.name === "暗价").scanned === true, "扫过菲的工序有标记");
+  const refuse = await saveProcs([{ id: sp[0].id, name: "上领", unitPrice: 0.2 }]);
+  ok(refuse.status === 400 && /暗价/.test(refuse.j.error), "有人扫过菲的工序不能从款式里删掉");
+  ok((await get(`/styles/${style.id}/processes`)).list.length === sp.length, "拦下来之后原来的工序一道没少");
+  // 这条规矩是后加的，以前删掉的还在库里，同步时照旧要停用
+  const oldDrop = (name) => db.prepare("DELETE FROM jj_style_processes WHERE style_id=? AND name=?").run(style.id, name);
+  await oldDrop("暗价");
   const again = (await saveProcs([{ id: sp[0].id, name: "上领子", unitPrice: 0.2 }, { name: "新工序", unitPrice: 1 }])).j.list;
   ok(again[0].id === sp[0].id, "改名改价之后还是同一道工序");
   const sync = await call("POST", `/styles/${style.id}/processes/sync`, adm.t, { orderIds: [o1.id] });
@@ -131,6 +159,7 @@ const DAY = "2026-03-10", RANGE = "from=2026-03-01&to=2026-03-31";
 
   // 老裁床单：以前保存一次工序就换一次 id，单上记的早就对不上。改名再同步，还得认得是同一道
   await db.prepare("UPDATE jj_cut_order_processes SET style_process_id='早就没了' WHERE order_id=? AND name='上领'").run(o2.id);
+  await oldDrop("新工序");
   await saveProcs([{ id: sp[0].id, name: "上领子", unitPrice: 0.2 }, { name: "暗价", unitPrice: 9.9 }]);
   await db.prepare("UPDATE jj_cut_order_processes SET name='上领子' WHERE order_id=? AND name='上领'").run(o2.id);
   await saveProcs([{ id: sp[0].id, name: "又改名", unitPrice: 0.2 }, { name: "暗价", unitPrice: 9.9 }]);

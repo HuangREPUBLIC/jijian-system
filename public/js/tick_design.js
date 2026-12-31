@@ -8,7 +8,7 @@ const TICKET_FIELDS = [
   ["styleCode", "款号", "ABC123"], ["styleName", "款名", "我是款名"],
   ["bundleNo", "扎号", "3"], ["qty", "数量", "123"],
   ["size", "尺码", "XXL"], ["color", "颜色", "红色"],
-  ["bedNo", "床次", "2"], ["vatNo", "缸号", "A1"],
+  ["bedNo", "床次", "2"], ["vatNo", "层号（缸号）", "2"], ["potNo", "锅号", "6"],
   ["totalBundles", "总扎数", "123"], ["totalQty", "总裁数", "132"],
   ["cutDate", "裁床日期", "2026-01-02"], ["shipDate", "交货日期", "2026-01-09"],
   ["ticketNote", "菲票备注", "我是菲票备注"], ["ticketNo", "菲票编号", "100023"],
@@ -162,7 +162,8 @@ function itemInnerHtml(it, data, opt) {
   if (it.type === "line") return `<i class="tk-line"></i>`;
   if (it.type === "qr") return (data && data.bundle && data.bundle.qrSvg) || `<i class="tk-qr-ph"></i>`;
   const val = it.type === "field"
-    ? (data ? ticketFieldValue(it.field, data) : (o.sample ? FIELD_SAMPLE[it.field] : ""))
+    // 以前没有层号这个字段，模板里是拿扎号写成「层号:」凑的，认出来按真的层号印
+    ? (data ? ticketFieldValue(it.field === "bundleNo" && /层号/.test(it.text || "") ? "vatNo" : it.field, data) : (o.sample ? FIELD_SAMPLE[it.field] : ""))
     : "";
   const txt = (it.text || "") + (it.type === "field" ? String(val === null || val === undefined ? "" : val) : "");
   const font = safeFont(it.font);
@@ -189,11 +190,12 @@ function ticketFieldValue(field, d) {
     case "styleCode": return o.style_code || "";
     case "styleName": return o.style_name || "";
     case "bundleNo": return b.bundle_no;
+    case "potNo": return o.pot_no || "";
     case "qty": return b.qty;
     case "size": return b.size || "";
     case "color": return b.color || "";
     case "bedNo": return o.bed_no;
-    case "vatNo": return b.vat_no || "";
+    case "vatNo": return b.vat_no || b.bundle_no;   // 以前建的单没有层号，那时票上印的就是扎号
     case "totalBundles": return o.total_bundles;
     case "totalQty": return o.total_qty;
     case "cutDate": return o.cut_date || "";

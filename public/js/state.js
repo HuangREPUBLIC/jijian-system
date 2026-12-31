@@ -26,13 +26,11 @@ const freshState = () => ({
   co: { range: "today", ovFrom: "", ovTo: "", kw: "", from: "", to: "", shipFrom: "", shipTo: "",
     overview: null, list: null, byStyle: null, sumQty: 0, sumDone: 0,
     styleKw: "", docKw: "", customerKw: "", page: 1, total: 0, prodPage: 1, prodTotal: 0 },
-  // 裁床编菲表单。colors/sizes 的顺序就是矩阵的行列顺序，也就是扎号编号的遍历顺序，
-  // 所以是按点选先后入列的数组，不是集合。
-  cf: null,
-  cv: null,   // 查看裁床单：{ order, bundles, processes, summary }
-  pg: null, pgKw: "",  // 生产进度（按扎）
-  pr: null,            // 工序进展
-  bp: null,            // 生产进度详情（一扎的每道工序）
+  // 裁床编菲表单（见 cut_form.js）；cfSeed 是「复制裁床单」带过去的那张单的详情
+  cf: null, cfSeed: null,
+  cv: null, cvTab: "grid",   // 查看裁床单：{ order, bundles, processes, summary, grid }
+  pg: null,            // 生产进度（一张裁床单）
+  pgUi: { tab: "bundle", kw: "", page: 1, open: {} },
   cp: null,            // 打印菲票设置
   home: { today: 0, mgr: null, emp: null },
   // 扫菲打点：ticketInput 是手输/扫出来的扎号或菲票号，bundle/bundleOrder/bundleProcs 是查到的那一扎
@@ -41,32 +39,34 @@ const freshState = () => ({
     ticketInput: "", bundle: null, bundleOrder: null, bundleProcs: null, camOn: false, camMsg: "" },
   // 薪资列表：筛选是日期区间 + 员工/岗位/部门/床次/款式；month 跟着区间起点走，
   // 给结算记录、按裁床单看、计件明细几页共用。opts 是几个下拉的选项，只拉一次。
-  pay: { month: monthStr(), from: monthStr() + "-01", to: monthEndStr(),
+  pay: { month: monthStr(), ...payRange7(), show: false, asc: false,   // show = 显示完整姓名手机；asc = 薪资从低到高
     userId: "", role: "", deptId: "", orderId: "", styleId: "",
-    list: null, totals: null, wholeMonth: monthStr(), opts: null,
+    list: null, totals: null, opts: null,
     picked: [],                                  // 薪资列表里勾了哪几个人，结算时只结这些
     setFrom: "", setTo: "", setRange: "30",      // 结算列表的「结算日期」区间，空区间 = 近 N 天
     mine: null, settlements: null },
   // 裁床单统计：勾选的单/款分开记，切换统计方式时不会把上一种勾的也算进去
   cs: { mode: "order", kw: "", page: 1, orders: null, orderTotal: 0, styles: null,
     pickedOrders: [], pickedStyles: [], report: null },
-  // 产量统计：默认看本月 1 号到今天；open 是展开了哪个款的工序明细
-  yld: { from: monthStr() + "-01", to: todayStr(), data: null, open: "", page: 1 },
+  // 产量统计：默认看今天；open 是展开了哪个款的工序明细
+  yld: { from: todayStr(), to: todayStr(), data: null, open: "", page: 1 },
   // 两张薪资报表：按裁床单看 / 计件明细（月份跟 pay.month 共用）
-  rep: { orders: null, detail: null, status: "", kw: "", page: 1, userId: "", styleId: "",
+  rep: { orders: null, detail: null, status: "", kw: "", page: 1, userId: "", userName: "", styleId: "",
+    tab: "bed", merge: false, beds: null, flowStyle: "", flowBed: "",        // 个人薪资明细：按裁床 / 按工序，合并同一工序
     bedKw: "", styleKw: "",                      // 按裁床单查看的两个筛选框
     emp: null, empTotals: null, empKw: "" },     // 计件薪资明细：一个员工一行
   joins: null,                       // 待审核的入职申请
   // 员工列表：tab 是 on 在职 / left 离职 / join 入职审核，加搜索词 + 岗位/部门筛选 + 页码
   emp: { tab: "on", kw: "", role: "", dept: "", page: 1 },
   // 操作记录：range 是近 7 天/1 个月/3 个月的快捷选择，空串表示自定义区间
-  op: { scene: "", kw: "", range: "30", from: "", to: "", page: 1, list: null, total: 0, pageSize: 50, scenes: [] },
+  op: { scene: "", type: "", kw: "", range: "30", from: "", to: "", page: 1, list: null, total: 0, pageSize: 50, scenes: [], types: [] },
   // 员工管理下面的岗位/部门两页；auth 是正在设置权限的那个岗位
   org: { roles: null, depts: null, auth: null, roleKw: "", rolePage: 1, deptKw: "", deptPage: 1 },
   pushOn: false,
   notif: { unread: 0, list: null, recent: null },   // list：通知页/铃铛面板；recent：首页"最近动态"
   // 尺码/颜色/客户三个选项控件各自的展开状态与搜索词。桌面端展开是下拉面板，手机端是底部弹层。
-  optUI: { size: { open: false, kw: "" }, color: { open: false, kw: "" }, customer: { open: false, kw: "" } },
+  optUI: { size: { open: false, kw: "" }, color: { open: false, kw: "" }, customer: { open: false, kw: "" },
+    ticketNote: { open: false, kw: "" } },
   // 菲票设计器：list/defaultId 是存下来的模板，draft 是正在画的那份，sel 是选中的组件下标
   td: { tab: "design", list: null, defaultId: "", draft: null, sel: null },
   // 工序编辑器：款式表单里的「生产工序」段落和款式列表的「修改工序」页共用这份状态
