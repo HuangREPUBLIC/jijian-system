@@ -20,23 +20,26 @@ const payQuery = () => {
   return q;
 };
 LOADERS.payroll = async () => {
-  const p = state.pay;
+  const p = state.pay, last = newest("payroll"), query = payQuery();
   const [sum, opts] = await Promise.all([
-    api("GET", "/payroll/summary?" + payQuery()),
+    api("GET", "/payroll/summary?" + query),
     p.opts ? Promise.resolve(p.opts) : loadPayOpts()
   ]);
+  if (!last()) return;
+  p.listQuery = Object.fromEntries(query);   // 屏幕上这张表是按什么条件查的，结算就按什么条件结
   p.list = sum.list || []; p.totals = sum.totals; p.opts = opts;
   p.wholeMonth = sum.month;          // 区间正好是整月时的月份，导出文件名用它；跨月时为 null
   p.month = p.from.slice(0, 7);      // 结算记录 / 按裁床单看 / 计件明细 几页共用
 };
 LOADERS.settlements = async () => {
   const p = state.pay;
-  // 默认看近 1 个月结的；state.js 里算不了日期（daysAgoStr 不在那），进页面时补上
-  if (p.setRange && !p.setFrom) { p.setFrom = daysAgoStr(Number(p.setRange)); p.setTo = todayStr(); }
+  // 快捷区间每次进来都按今天重算，页面开着过了夜也不会停在昨天
+  if (p.setRange) { p.setFrom = daysAgoStr(Number(p.setRange)); p.setTo = todayStr(); }
   const q = new URLSearchParams();
   if (p.setFrom) q.set("from", p.setFrom);
   if (p.setTo) q.set("to", p.setTo);
-  p.settlements = (await api("GET", "/payroll/settlements?" + q)).settlements || [];
+  const r = await api("GET", "/payroll/settlements?" + q);
+  p.settlements = r.settlements || []; p.setCount = r.count; p.setTotal = r.total;
 };
 
 /* ---- 页面渲染 ---- */
@@ -161,19 +164,14 @@ function vSettlements() {
       <button class="btn ghost mini" onclick="A.resetSetFilter()">重置</button></div></label>
   </div></div></section>`;
   if (rows === null) return head + skeletonHtml(3);
-  const total = rows.reduce((n, r) => n + (Number(r.amount) || 0), 0);
-  // 老结算单没记工期，退回按它的月份显示整月（月末那天按实际天数算，别写死 30）
-  const monthEndOf = (m) => {
-    const mm = String(m).match(/^(\d{4})-(\d{2})$/);
-    return mm ? `${m}-${String(new Date(+mm[1], +mm[2], 0).getDate()).padStart(2, "0")}` : m;
-  };
+  // 老结算单没记工期，退回按它的月份显示整月
   const period = (r, which) => r[which === "from" ? "period_from" : "period_to"]
-    || (r.month ? (which === "from" ? r.month + "-01" : monthEndOf(r.month)) : "—");
+    || (r.month ? (which === "from" ? r.month + "-01" : monthEndStr(r.month)) : "—");
   const COLS = ["序号", "结算日期", "姓名", "手机", "开始时间", "结束时间", "结算金额", "结算条数", "操作人", "操作"];
   return head + `
   <section class="group"><div class="sum-bar">
-    <div class="sum-item"><div class="sum-num num">${money(total)}</div><div class="sum-label">已结算合计</div></div>
-    <div class="sum-item"><div class="sum-num num">${rows.length}</div><div class="sum-label">结算笔数</div></div>
+    <div class="sum-item"><div class="sum-num num">${money(p.setTotal)}</div><div class="sum-label">已结算合计</div></div>
+    <div class="sum-item"><div class="sum-num num">${num(p.setCount)}</div><div class="sum-label">结算笔数</div></div>
   </div></section>
 
   <section class="group">
@@ -194,6 +192,7 @@ function vSettlements() {
       </tr>`).join("")}</tbody>
     </table></div></div>`
     : `<div class="card">${emptyHtml("这段时间还没有结算记录", "payroll")}</div>`}
+    ${p.setCount > rows.length ? `<div class="row-sub" style="padding:10px 14px 0">只列出最近 ${rows.length} 笔，更早的请把结算日期改短一点再看；上面的合计是全部 ${num(p.setCount)} 笔的。</div>` : ""}
   </section>`;
 }
 
@@ -217,14 +216,34 @@ function paySummaryRows() {
   return { head, body, total, count: list.length };
 }
 
-// 文件名带上实际筛的区间：整月就写月份，否则写起止
-const payCsvName = (what) => `${what}_${state.pay.wholeMonth || state.pay.from + "至" + state.pay.to}.csv`;
-async function payFetchScans() {
-  const d = await api("GET", `/payroll/details?all=1&${payQuery()}`);
-  if (!d.rows.length) { toast("这个月没有打点记录"); return null; }
-  if (d.truncated) toast(`记录太多，只导出了前 ${d.rows.length} 条`);
-  return d.rows;
-}
+// 文件名带上实际筛的区间（整月就写月份，否则写起止）和其它筛选条件，免得只导一个部门却当成全厂的
+const payCsvName = (what) => [what, state.pay.wholeMonth || state.pay.from + "至" + state.pay.to, payWhoText(), payScopeText()]
+  .filter(Boolean).join("_") + ".csv";
+// 筛了床次/款式时说清楚，结算只结筛出来的这部分
+const payScopeText = () => {
+  const p = state.pay, o = p.opts || {};
+  const bed = p.orderId && (o.orders || []).find((x) => x.id === p.orderId);
+  const st = p.styleId && (o.styles || []).find((x) => x.id === p.styleId);
+  return [bed && `床次 ${bed.bed_no}`, st && `款式 ${st.code || st.name}`].filter(Boolean).join("、");
+};
+// 筛了员工/岗位/部门时说清楚是哪些人的
+const payWhoText = () => {
+  const p = state.pay, o = p.opts || {};
+  const of = (list, k, v) => (v && (list || []).find((x) => x[k] === v)) || {};
+  return [of(o.users, "id", p.userId).name, of(o.roles, "k", p.role).label, of(o.depts, "id", p.deptId).name].filter(Boolean).join("、");
+};
+const paySettleTip = () => (payScopeText() ? `只结筛选的${payScopeText()}，其它的不动。` : "");
+// 按这张表当时的查询条件结，不按筛选框现在的值。实际结了多少以后端为准（弹窗开着时可能又有人打点）
+const paySettle = (who) => run(async () => {
+  const r = await api("POST", "/payroll/settle", Object.assign({}, state.pay.listQuery, who));
+  if (who.userIds) state.pay.picked = [];
+  return r;
+}).then((r) => { if (r) toast(`已结算 ${money(r.total)}`); return r; });
+// 三个要等接口的导出共用：连点只跑一次，失败给提示
+const payExport = (path, fn) => guard("payExport", async () => {
+  try { fn(await api("GET", `${path}?${payQuery()}${path === "/payroll/details" ? "&all=1" : ""}`)); }
+  catch (e) { toast((e && e.error) || "导出失败"); }
+});
 
 Object.assign(A, {
   payMore(n) { modal({ title: "打印 / 导出", html: `<div class="btn-stack">${payExportBtns(n, "")}</div>`, cancelOnly: true }); },
@@ -232,14 +251,14 @@ Object.assign(A, {
   // Safari 会把 print() 当成自动打印拦掉（跟 cut_print.js 里同一个坑）
   payPrintSummary() {
     const t = paySummaryRows();
-    if (!t.count) return toast("这个月没有工资数据");
+    if (!t.count) return toast("这段时间没有工资数据");
     const row = (cells, tag) => `<tr>${cells.map((c, i) =>
       `<${tag} class="${i >= 6 ? "num" : ""}">${esc(String(c))}</${tag}>`).join("")}</tr>`;
     setPageSize("A4 portrait", "0");    // 上一次打菲票可能把纸张设成了 40×60 标签纸
     $("print-root").className = "tpl-report";
     $("print-root").innerHTML = `<div class="rp">
       <h1 class="rp-title">${esc(COMPANY_NAME)} · 工资汇总</h1>
-      <div class="rp-sub">${esc(state.pay.from)} ~ ${esc(state.pay.to)} · 共 ${t.count} 人 · 导出于 ${esc(fmtDayTime(Date.now()))}</div>
+      <div class="rp-sub">${esc(state.pay.from)} ~ ${esc(state.pay.to)}${[payWhoText(), payScopeText()].filter(Boolean).map((x) => " · 只含" + esc(x)).join("")} · 共 ${t.count} 人 · 导出于 ${esc(fmtDayTime(Date.now()))}</div>
       <table class="rp-tbl">
         <thead>${row(t.head, "th")}</thead>
         <tbody>${t.body.map((r) => row(r, "td")).join("")}</tbody>
@@ -250,110 +269,84 @@ Object.assign(A, {
 
   payExportSummary() {
     const t = paySummaryRows();
-    if (!t.count) return toast("这个月没有工资数据");
+    if (!t.count) return toast("这段时间没有工资数据");
     downloadCsv(payCsvName("工资汇总"), [t.head, ...t.body, t.total]);
     toast(`已导出 ${t.count} 人`);
   },
 
   // 一张裁床单一行：这张单发出去多少工钱、几个人做的、做了多少件
-  async payExportByBed() {
-    let d;
-    try { d = await api("GET", "/payroll/by-order?" + payQuery()); }
-    catch (e) { return toast((e && e.error) || "取数据失败"); }
-    const rows = d.orders || [];
-    if (!rows.length) return toast("这个月没有裁床单工资");
-    const head = ["款号", "款名", "制单号", "床次", "裁床日期", "裁床件数",
-      "做工件数", "打点次数", "参与人数", "计件薪资", "已结算", "待结算"];
-    const body = rows.map((r) => [r.styleCode || "", r.styleName || "", r.docNo || "",
-      r.bedNo === null || r.bedNo === undefined ? "" : r.bedNo, r.cutDate || "",
-      Number(r.totalQty) || 0, r.qty, r.records, r.workers,
-      csvMoney(r.pieceWage), csvMoney(r.settled), csvMoney(r.unsettled)]);
-    const tot = (f) => csvMoney(rows.reduce((n, r) => n + f(r), 0));
-    body.push(["合计", "", "", "", "", "", rows.reduce((n, r) => n + r.qty, 0),
-      rows.reduce((n, r) => n + r.records, 0), "",
-      tot((r) => r.pieceWage), tot((r) => r.settled), tot((r) => r.unsettled)]);
-    downloadCsv(payCsvName("按床次汇总"), [head, ...body]);
-    toast(`已导出 ${rows.length} 张裁床单`);
+  payExportByBed() {
+    return payExport("/payroll/by-order", (d) => {
+      const rows = d.orders || [];
+      if (!rows.length) return toast("这段时间没有裁床单工资");
+      const head = ["款号", "款名", "制单号", "床次", "裁床日期", "裁床件数",
+        "做工件数", "打点次数", "参与人数", "计件薪资", "已结算", "待结算"];
+      const body = rows.map((r) => [r.styleCode || "", r.styleName || "", r.docNo || "",
+        r.bedNo === null || r.bedNo === undefined ? "" : r.bedNo, r.cutDate || "",
+        Number(r.totalQty) || 0, r.qty, r.records, r.workers,
+        csvMoney(r.pieceWage), csvMoney(r.settled), csvMoney(r.unsettled)]);
+      const tot = (f) => csvMoney(rows.reduce((n, r) => n + f(r), 0));
+      body.push(["合计", "", "", "", "", "", rows.reduce((n, r) => n + r.qty, 0),
+        rows.reduce((n, r) => n + r.records, 0), "",
+        tot((r) => r.pieceWage), tot((r) => r.settled), tot((r) => r.unsettled)]);
+      downloadCsv(payCsvName("按床次汇总"), [head, ...body]);
+      toast(`已导出 ${rows.length} 张裁床单`);
+    });
   },
 
   // 日产月结账单：一人一组、每天一行，带当日件数/薪资和到这天为止的本月累计，每人末尾一行小计。
   // 跟汇总导出是同一笔账，只是把「一人一行」摊成「一人每天一行」
-  async payExportByDay() {
-    let d;
-    try { d = await api("GET", "/payroll/by-day?" + payQuery()); }
-    catch (e) { return toast((e && e.error) || "取数据失败"); }
-    const byUser = new Map();
-    for (const r of (d.rows || [])) {
-      const g = byUser.get(r.userId) || { name: r.name, days: [], qty: 0, pieceWage: 0 };
-      g.days.push(r); g.qty += r.qty; g.pieceWage += r.pieceWage;
-      byUser.set(r.userId, g);
-    }
-    const list = [...byUser.values()].sort((a, b) => String(a.name).localeCompare(String(b.name), "zh-CN"));
-    if (!list.length) return toast("这段时间没有日产记录");
-    const body = [];
-    for (const g of list) {
-      g.days.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
-      // 累计 = 这个人从区间第一天累到当天；姓名每行都写，拿去 Excel 筛选/透视才顺手
-      let acc = 0;
-      for (const x of g.days) {
-        acc += x.pieceWage;
-        body.push([g.name, x.date, num(x.qty), csvMoney(x.pieceWage), csvMoney(acc)]);
+  payExportByDay() {
+    return payExport("/payroll/by-day", (d) => {
+      const byUser = new Map();
+      for (const r of (d.rows || [])) {
+        const g = byUser.get(r.userId) || { name: r.name, days: [], qty: 0, pieceWage: 0 };
+        g.days.push(r); g.qty += r.qty; g.pieceWage += r.pieceWage;
+        byUser.set(r.userId, g);
       }
-      body.push([g.name + " 小计", g.days.length + " 天", num(g.qty), csvMoney(g.pieceWage), ""]);
-    }
-    const days = body.length - list.length;
-    const tot = (k) => list.reduce((n, g) => n + (Number(g[k]) || 0), 0);
-    body.push([`合计 ${list.length} 人`, "", num(tot("qty")), csvMoney(tot("pieceWage")), ""]);
-    downloadCsv(payCsvName("日产月结账单"),
-      [["姓名", "日期", "日产件数", "当日薪资", "累计薪资"], ...body]);
-    toast(`已导出 ${list.length} 人 · ${days} 个工作日`);
+      const list = [...byUser.values()].sort((a, b) => String(a.name).localeCompare(String(b.name), "zh-CN"));
+      if (!list.length) return toast("这段时间没有日产记录");
+      const body = [];
+      for (const g of list) {
+        g.days.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+        // 累计 = 这个人从区间第一天累到当天；姓名每行都写，拿去 Excel 筛选/透视才顺手
+        let acc = 0;
+        for (const x of g.days) {
+          acc += x.pieceWage;
+          body.push([g.name, x.date, Number(x.qty) || 0, csvMoney(x.pieceWage), csvMoney(acc)]);
+        }
+        body.push([g.name + " 小计", g.days.length + " 天", g.qty, csvMoney(g.pieceWage), ""]);
+      }
+      const days = body.length - list.length;
+      const tot = (k) => list.reduce((n, g) => n + (Number(g[k]) || 0), 0);
+      body.push([`合计 ${list.length} 人`, "", tot("qty"), csvMoney(tot("pieceWage")), ""]);
+      downloadCsv(payCsvName("日产月结账单"),
+        [["姓名", "日期", "日产件数", "当日薪资", "累计薪资"], ...body]);
+      toast(`已导出 ${list.length} 人 · ${days} 个工作日`);
+    });
   },
 
   // 一条打点一行：核对"这笔钱是哪天、哪张单、哪一扎、哪道工序做出来的"
-  async payExportDetailScans() {
-    const rows = await payFetchScans().catch((e) => { toast((e && e.error) || "取数据失败"); return null; });
-    if (!rows) return;
-    const head = ["日期", "时间", "员工", "款号", "款名", "制单号", "床次", "扎号", "菲票号",
-      "颜色", "尺码", "工序", "件数", "单价", "金额", "结算状态"];
-    downloadCsv(payCsvName("计件明细"), [head, ...rows.map((r) => [
-      r.date, HHMM(r.created_at), r.user_name, r.style_code || "", r.style_name || "", r.doc_no || "",
-      r.bed_no === null || r.bed_no === undefined ? "" : r.bed_no,
-      r.bundle_no === null || r.bundle_no === undefined ? "" : r.bundle_no, r.ticket_no || "",
-      r.color || "", r.size || "", r.process_name || "",
-      Number(r.qty) || 0, csvMoney(r.price), csvMoney(r.amount), r.settled ? "已结算" : "待结算"
-    ])]);
-    toast(`已导出 ${rows.length} 条打点`);
-  },
-
-  // 明细导出 = 一条打点一行（跟参考系统口径一致）
-  payExportDetail() { return A.payExportDetailScans(); },
-
-  // 备用：按「员工 × 工序」合并（暂时没有入口，留着给以后的"工序汇总"用）
-  async payExportByProcess() {
-    const rows = await payFetchScans().catch((e) => { toast((e && e.error) || "取数据失败"); return null; });
-    if (!rows) return;
-    const byKey = new Map();
-    for (const r of rows) {
-      const name = r.user_name || "—", proc = r.process_name || "—";
-      const key = name + "\u0000" + proc;
-      const g = byKey.get(key) || { name, proc, times: 0, qty: 0, amount: 0, settled: 0 };
-      g.times += 1;
-      g.qty += Number(r.qty) || 0;
-      g.amount += Number(r.amount) || 0;
-      if (r.settled) g.settled += Number(r.amount) || 0;
-      byKey.set(key, g);
-    }
-    // 先按人、再按金额从多到少，一个人的几道工序排在一起
-    const list = [...byKey.values()].sort((a, b) =>
-      a.name === b.name ? b.amount - a.amount : a.name.localeCompare(b.name, "zh-CN"));
-    const head = ["员工", "工序", "打点次数", "件数", "金额", "已结算", "待结算"];
-    const body = list.map((g) => [g.name, g.proc, g.times, g.qty,
-      csvMoney(g.amount), csvMoney(g.settled), csvMoney(g.amount - g.settled)]);
-    const tot = (f) => csvMoney(list.reduce((n, g) => n + f(g), 0));
-    body.push(["合计", "", list.reduce((n, g) => n + g.times, 0), list.reduce((n, g) => n + g.qty, 0),
-      tot((g) => g.amount), tot((g) => g.settled), tot((g) => g.amount - g.settled)]);
-    downloadCsv(payCsvName("工序汇总"), [head, ...body]);
-    toast(`已导出 ${list.length} 行`);
+  // 单价、金额留 4 位小数：逐条舍到分的话，在 Excel 里加起来跟合计对不上
+  payExportDetail() {
+    return payExport("/payroll/details", (d) => {
+      const rows = d.rows;
+      if (!rows.length) return toast("这段时间没有打点记录");
+      const blank = (v) => (v === null || v === undefined ? "" : v);
+      const head = ["日期", "时间", "员工", "款号", "款名", "制单号", "床次", "扎号", "菲票号",
+        "颜色", "尺码", "工序", "件数", "单价", "金额", "结算状态"];
+      const body = rows.map((r) => [
+        r.date, HHMM(r.created_at), r.user_name, r.style_code, r.style_name, r.doc_no, r.bed_no,
+        r.bundle_no, r.ticket_no, r.color, r.size, r.process_name,
+        Number(r.qty) || 0, price4(r.price), price4(r.amount), r.settled ? "已结算" : "待结算"
+      ].map(blank));
+      const sum = (k) => rows.reduce((n, r) => n + (Number(r[k]) || 0), 0);
+      body.push([`合计 ${rows.length} 条${d.truncated ? `（共 ${d.total} 条，没导全）` : ""}`, "", "", "", "", "", "", "", "", "", "", "", sum("qty"), "", csvMoney(sum("amount")), ""]);
+      downloadCsv(payCsvName("计件明细"), [head, ...body]);
+      if (!d.truncated) return toast(`已导出 ${rows.length} 条打点`);
+      modal({ title: "只导出了一部分", cancelOnly: true, cancelText: "知道了",
+        body: `一共 ${d.total} 条，一次最多导 ${rows.length} 条。请把日期缩短，分几次导。` });
+    });
   },
 
   // 改筛选就重拉；日期改了要连带把 month 对齐，别的薪资页共用它
@@ -380,9 +373,10 @@ Object.assign(A, {
   async payPrintOne(userId) {
     const it = (state.pay.list || []).find((x) => x.userId === userId);
     if (!it) return;
+    const q = payQuery(); q.set("userId", userId);
     let d;
     try {
-      d = await api("GET", `/payroll/details?all=1&userId=${encodeURIComponent(userId)}&from=${state.pay.from}&to=${state.pay.to}`);
+      d = await api("GET", `/payroll/details?all=1&${q}`);
     } catch (e) { return toast((e && e.error) || "取数据失败"); }
     const by = new Map();
     for (const r of d.rows) {
@@ -398,7 +392,7 @@ Object.assign(A, {
     $("print-root").innerHTML = `<div class="rp">
       <h1 class="rp-title">${esc(COMPANY_NAME)} · 工资条</h1>
       <div class="rp-sub">${esc(it.name)}${it.roleLabel ? " · " + esc(it.roleLabel) : ""}${
-        it.deptName ? " · " + esc(it.deptName) : ""} · ${esc(state.pay.from)} ~ ${esc(state.pay.to)}</div>
+        it.deptName ? " · " + esc(it.deptName) : ""} · ${esc(state.pay.from)} ~ ${esc(state.pay.to)}${payScopeText() ? " · 只含" + esc(payScopeText()) : ""}</div>
       <table class="rp-tbl">
         <thead><tr><th>工序</th><th class="num">件数</th><th class="num">金额(元)</th></tr></thead>
         <tbody>${rows.map((g) => `<tr><td>${esc(g.proc)}</td>
@@ -420,9 +414,8 @@ Object.assign(A, {
     const it = (state.pay.list || []).find(x => x.userId === userId); if (!it) return;
     modal({
       title: "结算工资", okText: "结算",
-      body: `把 ${it.name} 在 ${state.pay.from} ~ ${state.pay.to} 的待结算 ${money(it.unsettled)} 标记为已结算。结算后新打的点会算进下一次。`,
-      onOk: () => run(() => api("POST", "/payroll/settle",
-        { userId, from: state.pay.from, to: state.pay.to }), "已结算")
+      body: `把 ${it.name} 在 ${state.pay.from} ~ ${state.pay.to} 的待结算 ${money(it.unsettled)} 标记为已结算。${paySettleTip()}结算后新打的点会算进下一次。`,
+      onOk: () => paySettle({ userId })
     });
   },
   // 结算记录的「结算日期」区间：快捷键填日期，自定义就自己挑
@@ -433,7 +426,6 @@ Object.assign(A, {
   setSetRange(k) {
     const p = state.pay;
     p.setRange = k;
-    if (k) { p.setFrom = daysAgoStr(Number(k)); p.setTo = todayStr(); }
     A.reloadSettlements();
   },
   setSetDate(which, v) {
@@ -442,7 +434,7 @@ Object.assign(A, {
     A.reloadSettlements();
   },
   resetSetFilter() {
-    Object.assign(state.pay, { setRange: "30", setFrom: "", setTo: "" });
+    Object.assign(state.pay, { setRange: "30" });
     A.reloadSettlements();
   },
   // 表头/行里的勾选框。勾了就只结勾的，一个没勾就还是结全部待结的
@@ -465,10 +457,8 @@ Object.assign(A, {
     const total = targets.reduce((n, it) => n + it.unsettled, 0);
     modal({
       title: pick.length ? "结算选中的人" : "批量结算", okText: `结算 ${targets.length} 人`,
-      body: `把 ${p.from} ~ ${p.to} 这 ${targets.length} 个人的待结算合计 ${money(total)} 一次性标记为已结算。`,
-      onOk: () => run(() => api("POST", "/payroll/settle",
-        { userIds: targets.map(it => it.userId), from: p.from, to: p.to })
-        .then(r => { p.picked = []; return r; }), "已结算")
+      body: `把 ${p.from} ~ ${p.to} 这 ${targets.length} 个人的待结算合计 ${money(total)} 一次性标记为已结算。${paySettleTip()}`,
+      onOk: () => paySettle({ userIds: targets.map(it => it.userId) })
     });
   },
   cancelSettle(id) {

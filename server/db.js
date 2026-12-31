@@ -249,6 +249,7 @@ const DDL = [
     visible_roles MEDIUMTEXT,
     daily_quota DOUBLE,
     style_process_id VARCHAR(64),
+    deleted TINYINT NOT NULL DEFAULT 0,
     created_at BIGINT NOT NULL,
     KEY idx_jjcop_order (order_id, seq)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
@@ -471,6 +472,8 @@ async function init() {
   // 款式工序和裁床单的工序快照都要有，快照才能反映"下单那一刻的定额"
   await addCol("jj_style_processes", "daily_quota", "daily_quota DOUBLE");
   await addCol("jj_cut_order_processes", "daily_quota", "daily_quota DOUBLE");
+  // 款式里去掉、但有人打过点的工序：记录要留着算工资，工序本身停用（不能再打点、不计进度）
+  await addCol("jj_cut_order_processes", "deleted", "deleted TINYINT NOT NULL DEFAULT 0");
 
   const addIdx = async (table, name, cols) => {
     const [r] = await pool.query(

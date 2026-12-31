@@ -2,18 +2,12 @@
 // 操作记录：谁在什么时候改了什么。按场景 / 关键词 / 时间筛，分页看。
 
 /* ---- 进页面前拉数据 ---- */
-// 往前推 n 天的日期字符串（含今天，所以 7 天是今天往前数第 7 天）
-function daysAgoStr(n) {
-  const d = new Date(); d.setDate(d.getDate() - (n - 1));
-  const p = (x) => String(x).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
 const OP_RANGES = [["7", "近 7 天"], ["30", "近 1 个月"], ["90", "近 3 个月"], ["", "自定义"]];
 
 LOADERS.oplog = async () => {
   const o = state.op;
-  // 初始默认"近 1 个月"：state.js 里算不了日期（daysAgoStr 在这个文件里），进页面时补上
-  if (o.range && !o.from) { o.from = daysAgoStr(Number(o.range)); o.to = todayStr(); }
+  // 快捷区间每次进来都按今天重算，页面开着过了夜也不会停在昨天
+  if (o.range) { o.from = daysAgoStr(Number(o.range)); o.to = todayStr(); }
   const q = new URLSearchParams();
   if (o.scene) q.set("scene", o.scene);
   if (o.kw.trim()) q.set("kw", o.kw.trim());
@@ -75,7 +69,6 @@ Object.assign(A, {
   setOpRange(k) {
     const o = state.op;
     o.range = k; o.page = 1;
-    if (k) { o.from = daysAgoStr(Number(k)); o.to = todayStr(); }
     reloadOplog();
   },
   // 自己挑了日期就不再是哪个快捷区间了，把快捷键的高亮取消掉
@@ -86,7 +79,7 @@ Object.assign(A, {
     state.op.page = 1; reloadOplog();
   },
   resetOpFilter() {
-    Object.assign(state.op, { kw: "", scene: "", range: "30", from: daysAgoStr(30), to: todayStr(), page: 1 });
+    Object.assign(state.op, { kw: "", scene: "", range: "30", page: 1 });
     reloadOplog();
   },
   setOpPage(n) { state.op.page = Math.max(1, n); reloadOplog(); window.scrollTo(0, 0); }

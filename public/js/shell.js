@@ -59,16 +59,16 @@ function tabbarHtml() {
 // 「主管」不是一种权限，isManager() 只要有 staff 或 pay 就成立，所以不能拿它当菜单开关——
 // 只有 pay 的主管会看到「员工管理」，点进去被后端 403，白跑一趟。
 function navTree() {
-  const mgr = isManager();
+  const mgr = isManager(), any = (...ids) => ids.some((id) => can(id));
   return [
     ["home", "首页", "home"],
     ["styles", "款式管理", "styles"],
     ...(can("cut") ? [["m-cut", "裁床管理", "cutting", [
-      ["cutorders", "裁床单列表"], ["cutstat", "裁床单统计"]
+      ["cutorders", "裁床单列表"], ...(any("cut.create", "cut.edit", "cut.print", "pay", "staff") ? [["cutstat", "裁床单统计"]] : [])
     ]]] : [["cutorders", "裁床管理", "cutting"]]),
     ["m-prod", "生产管理", "efficiency", [
       ["prodcut", "裁床查看"], ["prodstyle", "款式查看"],
-      ...(can("prod") ? [["yield", "产量统计"]] : [])
+      ...(any("prod.qty", "prod.bundle", "pay", "staff") ? [["yield", "产量统计"]] : [])
     ]],
     ...(can("pay") ? [["m-pay", "薪资管理", "payroll", [
       ["payroll", "薪资列表"], ["settlements", "结算列表"],
@@ -120,7 +120,6 @@ const sbIsOpen = (key, kids, active) => sbOpen[key] !== undefined ? sbOpen[key] 
 
 function sidebarHtml() {
   const active = sbActive();
-  const m = me();
   const leaf = (v, label, ic) => `<button class="dsb-item${active === v ? " on" : ""}" onclick="go('${v}')">
     <span class="dsb-ic">${icon(ic)}</span><span>${esc(label)}</span></button>`;
   const branch = (key, label, ic, kids) => {
@@ -135,10 +134,6 @@ function sidebarHtml() {
     <div class="dsb-brand"><div class="dsb-logo">${APP_LOGO}</div><div class="dsb-name">${esc(APP_NAME)}</div></div>
     <div class="dsb-nav">${navTree().map((it) =>
       it[3] ? branch(it[0], it[1], it[2], it[3]) : leaf(it[0], it[1], it[2])).join("")}</div>
-    <div class="dsb-foot">
-      <span class="avatar">${esc(shortName(m.name))}</span>
-      <div><div class="dsb-foot-name">${esc(m.name)}</div><div class="dsb-foot-role">${esc(roleLabelOf(m))}</div></div>
-    </div>
   </nav>`;
 }
 Object.assign(A, {
@@ -184,19 +179,46 @@ function deskNotifOverlayHtml() {
 /* 页面分成几块（侧边栏 / 标题栏 / 底栏 / 正文），每块记住上次的 HTML：没变就留着原来的节点。
  * 以前每次换页整页拆掉重建两遍，图片重新解码、侧边栏滚动位置归零，看着就是「闪一下」。 */
 let shellParts = {};
+// 重画正文时，正在打字的那个框不能换掉：换了焦点和光标就没了，拼到一半的拼音也会断。
+// 做法是留着从正文到输入框这条线上的节点，只把两边的兄弟节点换成新的。对不上就返回 false，照旧整块换
+const typeKey = (el) => el.id || el.getAttribute("onchange") || el.getAttribute("oninput");
+let mainKey = "";
+function graftMain(oldMain, newMain) {
+  const inp = document.activeElement;
+  if (typing.committing || !oldMain.contains(inp) || !inp.matches("textarea,input:not([type=checkbox],[type=radio],[type=file],[type=date])")) return false;
+  const key = typeKey(inp);
+  const same = key ? [...newMain.querySelectorAll(inp.tagName)].filter((x) => typeKey(x) === key) : [];
+  if (same.length !== 1) return false;
+  const line = (el, top) => { const r = []; for (; el !== top; el = el.parentNode) r.unshift(el); return [top].concat(r); };
+  const a = line(inp, oldMain), b = line(same[0], newMain);
+  if (a.length !== b.length || a.some((x, i) => x.tagName !== b[i].tagName)) return false;
+  if (typing.dirty !== inp && inp.value !== same[0].value) inp.value = same[0].value;
+  for (let i = 0; i < a.length - 1; i++) {
+    [...a[i].attributes].forEach((x) => { if (!b[i].hasAttribute(x.name)) a[i].removeAttribute(x.name); });
+    [...b[i].attributes].forEach((x) => a[i].setAttribute(x.name, x.value));
+    const kids = [...b[i].childNodes], at = kids.indexOf(b[i + 1]);
+    [...a[i].childNodes].forEach((x) => { if (x !== a[i + 1]) x.remove(); });
+    a[i + 1].before(...kids.slice(0, at)); a[i + 1].after(...kids.slice(at + 1));
+  }
+  return true;
+}
 function patchApp(app, parts) {
   const next = {};
+  const samePage = mainKey === route.v + "/" + route.id;
+  mainKey = route.v + "/" + route.id;
+  let grafted = false;
   parts.filter(([, html]) => html).forEach(([key, html, force]) => {
     const old = shellParts[key];
     if (old && !force && old.html === html && old.el.parentNode === app) { next[key] = old; return; }
     const t = document.createElement("template");
     t.innerHTML = html.trim();
-    next[key] = { html, el: t.content.firstElementChild };
+    grafted = key === "main" && samePage && !!old && old.el.parentNode === app && graftMain(old.el, t.content.firstElementChild);
+    next[key] = { html, el: grafted ? old.el : t.content.firstElementChild };
   });
   const els = Object.values(next).map((p) => p.el);
   [...app.childNodes].forEach((n) => { if (els.indexOf(n) < 0) n.remove(); });
   els.forEach((el, i) => { if (app.childNodes[i] !== el) app.insertBefore(el, app.childNodes[i] || null); });
-  const fresh = !shellParts.main || shellParts.main.el !== next.main.el;
+  const fresh = grafted || !shellParts.main || shellParts.main.el !== next.main.el;
   shellParts = next;
   return fresh ? next.main.el : null;
 }
@@ -287,6 +309,11 @@ function foldFilters() {
 /* 手机端表格改成「一行一卡」（排版是 CSS 干的）：列名从 thead 里取，按下标贴到每个 td 上当标签。
  * 放在这里统一做，各页的表格模板一行都不用改，以后新加的表也自动有。 */
 function labelTableCells() {
+  // 数字列靠右，表头也跟着靠右，两条右边线才对得齐（样式在 .pay-tbl .num / .cut-tbl .num）
+  document.querySelectorAll("main .tbl").forEach((t) => {
+    const ths = t.querySelectorAll("thead th"), row = t.querySelector("tbody tr");
+    if (row && row.children.length === ths.length) ths.forEach((th, i) => th.classList.toggle("num", row.children[i].classList.contains("num")));
+  });
   if (window.matchMedia("(min-width:1024px)").matches) return;
   document.querySelectorAll("main .tbl").forEach((t) => {
     const heads = [...t.querySelectorAll("thead th")].map((th) => th.textContent.trim());

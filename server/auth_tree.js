@@ -98,24 +98,26 @@ const WRITE_AUTH = [
   ["POST", /^\/api\/ticket-templates$/, "tpl.ticket"],
   ["DELETE", /^\/api\/ticket-templates\/[^/]+$/, "tpl.ticket"],
   ["POST", /^\/api\/process-templates$/, "tpl.edit"],
+  ["POST", /^\/api\/process-templates\/[^/]+\/default$/, "tpl.edit"],
+  ["PUT", /^\/api\/process-templates\/[^/]+$/, "tpl.edit"],
   ["DELETE", /^\/api\/process-templates\/[^/]+$/, "tpl.edit"],
   ["POST", /^\/api\/settings\/daily-wage$/, "tpl.edit"],
   ["POST", /^\/api\/settings\/flags$/, "tpl.flag"]
 ];
 
-// 只读接口 → 模块权限点。没登记的 GET 一律放行（打点、看进度这些人人都要看）。
+// 只读接口 → 权限点（写成数组就是有其中一个就行）。没登记的 GET 一律放行（打点、看进度这些人人都要看）。
+// 两张统计表是给管事的人看的：计件工默认也有「裁床管理」「生产管理」的查看权限，所以不能只认父节点
 const READ_AUTH = [
   ["GET", /^\/api\/users$/, "staff"],
   ["GET", /^\/api\/join-requests$/, "staff"],
   ["GET", /^\/api\/roles/, "staff"],
   ["GET", /^\/api\/depts/, "staff"],
   ["GET", /^\/api\/operations$/, "oplog"],
-  ["GET", /^\/api\/payroll\/summary/, "pay"],
-  ["GET", /^\/api\/payroll\/settlements/, "pay"],
-  ["GET", /^\/api\/payroll\/by-order/, "pay"],
-  ["GET", /^\/api\/payroll\/details/, "pay"],
-  ["GET", /^\/api\/cut-stats/, "cut"],
-  ["GET", /^\/api\/production\/yield/, "prod"]
+  ["GET", /^\/api\/payroll\/(?!mine$)/, "pay"],      // 除了「我的薪资」，薪资接口一律要薪资权限
+  ["GET", /^\/api\/styles\/[^/]+\/syncable-orders$/, "style.sync"],
+  ["GET", /^\/api\/cut-orders\/[^/]+\/print-data$/, "cut.print"],
+  ["GET", /^\/api\/cut-stats$/, ["cut.create", "cut.edit", "cut.print", "pay", "staff"]],
+  ["GET", /^\/api\/production\/yield$/, ["prod.qty", "prod.bundle", "pay", "staff"]]
 ];
 
 const ALL_IDS = [];

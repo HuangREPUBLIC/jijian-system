@@ -6,7 +6,8 @@ const A = require("../auth");
 const { logOp } = require("../oplog");
 const { notifyManagers } = require("../notify");
 const { wrapAsync } = require("../async_router");
-const { jsonParseSafe, changeWhat, getFlags } = require("./shared");
+const { priceHidden } = require("../pricing");
+const { jsonParseSafe, changeWhat, getFlags, seesAllPrices } = require("./shared");
 
 const router = express.Router();
 wrapAsync(router, ["get", "post", "put", "patch", "delete", "all"]);
@@ -18,7 +19,8 @@ const PROCESS_FIELD_LABELS = { name: "工序名", unit: "计量单位", stdQty: 
 /* ---------------- 工序模板 ---------------- */
 router.get("/processes", A.authRequired, async (req, res) => {
   const list = await db.prepare("SELECT * FROM jj_processes WHERE deleted = 0 ORDER BY created_at DESC").all();
-  res.json({ processes: list });
+  const all = await seesAllPrices(req.user);
+  res.json({ processes: all ? list : list.map((p) => Object.assign(p, { unit_price: null })) });
 });
 router.post("/processes", A.authRequired, async (req, res) => {
   const { name, unit, stdQty, hourQuota, unitPrice } = req.body || {};
@@ -60,7 +62,7 @@ const DAILY_WAGE_KEY = "jj_daily_wage";
 router.get("/settings/daily-wage", A.authRequired, async (req, res) => {
   res.json({ value: Number(await getSetting(DAILY_WAGE_KEY, 100)) || 100 });
 });
-router.post("/settings/daily-wage", A.authRequired, A.managerRequired, async (req, res) => {
+router.post("/settings/daily-wage", A.authRequired, async (req, res) => {
   const v = Number(req.body && req.body.value);
   if (!(v > 0)) return res.status(400).json({ error: "日工资基数要大于 0" });
   const old = Number(await getSetting(DAILY_WAGE_KEY, 100)) || 100;
@@ -76,7 +78,10 @@ router.get("/process-templates", A.authRequired, async (req, res) => {
   // 默认模板排最前：「选择模板」弹窗直接预选它
   const rows = await db.prepare(
     "SELECT * FROM jj_process_templates WHERE deleted=0 ORDER BY is_default DESC, created_at DESC").all();
-  res.json({ list: rows.map((r) => ({ id: r.id, name: r.name, items: jsonParseSafe(r.items, []),
+  const all = await seesAllPrices(req.user);
+  const itemsOf = (r) => jsonParseSafe(r.items, []).map((it) =>
+    all || !priceHidden({ show_price: it.showPrice, visible_roles: it.visibleRoles }, req.user.role) ? it : Object.assign({}, it, { unitPrice: null, prices: {} }));
+  res.json({ list: rows.map((r) => ({ id: r.id, name: r.name, items: itemsOf(r),
     isDefault: !!r.is_default, created_at: r.created_at })) });
 });
 router.post("/process-templates", A.authRequired, async (req, res) => {

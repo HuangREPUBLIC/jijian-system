@@ -16,18 +16,32 @@ LOADERS.cutprint = async () => {
     orderId: id, order: d.order, bundleCount: d.bundles.length,
     from: minNo, to: maxNo, picks: "", usePicks: false,
     // 有设计器模板就默认用默认那份，没有才退回内置版式
-    copies: 1, template: tt.defaultId || "label60x40", rotate: false, perNote: false, showPrice: false,
+    copies: 1, template: tt.defaultId || TICKET_40X80.id, rotate: false, perNote: false, showPrice: false,
     note: d.order.ticket_note || "", companyName: d.order.company_name || COMPANY_NAME
   };
 };
 
 /* ---- 页面渲染 ---- */
 /* ---------- 打印菲票：只有扎号范围传给后端，其余是前端排版参数；打印机由系统对话框选 ---------- */
-const BUILTIN_TEMPLATES = [["label60x40", "标签 60×40mm"], ["label80x60", "标签 80×60mm"], ["a4grid", "A4 一页多张"]];
+// 车间在用的竖版带孔菲票：顶上 20mm 是挂孔不印字，往下一行一项。按样票量的毫米数，用菲票设计器那套排版
+// 系统里没有单独的层号，样票上层号跟扎号一样，所以印扎号
+const TICKET_40X80 = {
+  id: "label40x80", widthMm: 40, heightMm: 80,
+  items: [["companyName", ""], ["styleCode", "款号:"], ["bedNo", "床次:"], ["bundleNo", "扎号:"],
+    ["bundleNo", "层号:"], ["color", "颜色:"], ["qty", "数量:"]]
+    .map(([field, text], i) => ({ type: "field", field, text, x: 3, y: 20 + i * 4.6, w: 36.5, h: 4.4, fontSize: i ? 11 : 10, align: "left" }))
+    .concat([
+      { type: "qr", x: 3, y: 53, w: 17, h: 17 },
+      { type: "field", field: "size", x: 22, y: 58, w: 17, h: 4.4, fontSize: 11, align: "left" },
+      { type: "field", field: "ticketNo", x: 3, y: 71.5, w: 36.5, h: 4, fontSize: 11, align: "left" },
+      { type: "field", field: "ticketNote", x: 3, y: 75.5, w: 36.5, h: 3.8, fontSize: 9, align: "left" }
+    ])
+};
+const BUILTIN_TEMPLATES = [[TICKET_40X80.id, "竖版标签 40×80mm（孔在顶部）"], ["label60x40", "标签 60×40mm"], ["label80x60", "标签 80×60mm"], ["a4grid", "A4 一页多张"]];
 // 菲票设计器画的模板排在前面，内置版式垫底
 const printTemplates = () => (state.td.list || []).map((t) =>
   [t.id, `${t.name}（${t.widthMm}×${t.heightMm}mm）${t.id === state.td.defaultId ? " · 默认" : ""}`]).concat(BUILTIN_TEMPLATES);
-const designedTpl = (id) => (state.td.list || []).find((t) => t.id === id) || null;
+const designedTpl = (id) => (id === TICKET_40X80.id ? TICKET_40X80 : (state.td.list || []).find((t) => t.id === id) || null);
 function vCutPrint() {
   const cp = state.cp;
   if (!cp) return skeletonHtml(5);
@@ -144,7 +158,7 @@ Object.assign(A, {
         ${o.customer ? `<span>${esc(o.customer)}</span>` : ""}
       </div>
       <div class="tk-procs">${processes.map(p =>
-        `<span>${esc(p.name)}${cp.showPrice && p.show_price ? ` ${num(p.unit_price)}` : ""}</span>`).join("")}</div>
+        `<span>${esc(p.name)}${cp.showPrice && p.show_price && p.unit_price !== null ? ` ${priceText(p.unit_price)}` : ""}</span>`).join("")}</div>
       ${(cp.perNote ? b.note : cp.note) ? `<div class="tk-note">${esc(cp.perNote ? (b.note || "") : cp.note)}</div>` : ""}
     </div>`;
 

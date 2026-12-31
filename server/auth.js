@@ -42,12 +42,13 @@ async function authRequired(req, res, next) {
     if (!u || u.deleted) return res.status(401).json({ error: "账号不存在或已被删除" });
     req.user = u;
     // 权限只在这一处拦：按 method + 路径查权限点，所以以后新增接口也自动受管
-    // Express 匹配路由不分大小写、也忽略末尾斜杠，这里要先归一，否则 /api/users/ 查不到权限点就被放行了
-    const p = req.originalUrl.split("?")[0].toLowerCase().replace(/\/+$/, "");
+    // 用 Express 已经匹配上的那条路由来查，不看浏览器发来的网址：/api//users、/api/users/、/API/users#
+    // 都能进到同一个接口，拿网址去对总有漏的写法，查不到就被放行了
+    const p = (req.baseUrl + req.route.path).toLowerCase();
     if (!isAdmin(u) && !SELF_WRITE.some((re) => re.test(p))) {
       const need = authFor(req.method, p);
       if (need === "__unlisted__") return res.status(403).json({ error: "没有权限做这个操作" });
-      if (need && !can(u, need)) {
+      if (need && ![].concat(need).some((id) => can(u, id))) {
         return res.status(403).json({ error: req.method === "GET" ? "没有权限查看" : "没有权限做这个操作" });
       }
     }
@@ -75,18 +76,12 @@ const isReadOnly = (u) => !isAdmin(u) && !WRITE_IDS.some((id) => can(u, id));
 // 看得到管理/薪资这些入口的人。原来按岗位名单写死，现在跟着权限走
 const isManager = (u) => isAdmin(u) || can(u, "staff") || can(u, "pay");
 
-// 还留着给裁床打印这类「只给管理层看」的接口用
-function managerRequired(req, res, next) {
-  if (!req.user || !isManager(req.user)) return res.status(403).json({ error: "仅管理员或主管可操作" });
-  next();
-}
-
 // 代别人打点
 const canActAsAdmin = (u) => can(u, "scan.proxy");
 
 module.exports = {
   hashPassword, verifyPassword, signToken, userPublic, userById,
   authRequired, isAdmin, isReadOnly,
-  isManager, managerRequired, canActAsAdmin,
+  isManager, canActAsAdmin,
   can, authsOf, reloadRoleAuth
 };

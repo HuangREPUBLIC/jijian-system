@@ -3,7 +3,7 @@
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.scan = async () => {
-  const sc = state.scan, proxy = isProxyScan(), seq = navSeq;
+  const sc = state.scan, proxy = isProxyScan(), seq = navSeq, day = todayStr();
   // 「扫菲」永远是给自己打点：代人的 userId 只在协助扫菲这个页面上带
   const proxyId = proxy ? sc.proxy : "";
   const who = proxyId ? "&userId=" + encodeURIComponent(proxyId) : "";
@@ -11,8 +11,8 @@ LOADERS.scan = async () => {
     api("GET", "/processes"),
     // 协助扫菲：名单只拉一次；没有「员工管理」查看权限的主管拉不到，页面上会说清楚
     proxy && !sc.staff ? api("GET", "/users").catch(() => null) : null,
-    api("GET", "/scan?date=" + sc.date + who).catch(() => ({ records: [] })),
-    proxyId ? null : api("GET", "/efficiency/daily?date=" + sc.date).catch(() => null)
+    api("GET", "/scan?date=" + day + who).catch(() => ({ records: [] })),
+    proxyId ? null : api("GET", "/efficiency/daily?date=" + day).catch(() => null)
   ]);
   if (seq !== navSeq) return;   // 「扫菲」和「协助扫菲」共用 sc.records，晚到的会把别人的件数算成自己的
   state.processes = p.processes || [];
@@ -58,7 +58,7 @@ function vScanProxy() {
       <span class="sc-manual-t">手动录菲</span>
       <input class="in" id="sc-ticket" value="${esc(sc.ticketInput)}" placeholder="请手动输入菲票编号"
         inputmode="numeric" enterkeyhint="search" autocomplete="off"
-        onchange="A.setTicketInput(this.value)" onkeydown="if(event.key==='Enter')A.lookupTicket()">
+        onchange="A.setTicketInput(this.value)" onkeydown="if(isEnter(event))A.lookupTicket()">
       <button class="btn mini" onclick="A.lookupTicket()">录入</button>
     </div>
     ${scanResultHtml()}
@@ -92,6 +92,8 @@ function vScan() {
   const sc = state.scan;
   const recs = sc.records || [];
   const qty = recs.reduce((n, r) => n + (Number(r.qty) || 0), 0);
+  // 有藏了工价的就不给合计，不然比实际工资少，工人会以为少算了钱
+  const hidden = recs.some((r) => r.bundle_id && r.unit_price === null);
   const amount = recs.reduce((n, r) => n + (Number(r.qty) || 0) * (Number(r.unit_price) || 0), 0);
 
   return `<section class="group">
@@ -100,7 +102,7 @@ function vScan() {
       <span class="sc-manual-t">手动录菲</span>
       <input class="in" id="sc-ticket" value="${esc(sc.ticketInput)}" placeholder="请手动输入菲票编号"
         inputmode="numeric" enterkeyhint="search" autocomplete="off"
-        onchange="A.setTicketInput(this.value)" onkeydown="if(event.key==='Enter')A.lookupTicket()">
+        onchange="A.setTicketInput(this.value)" onkeydown="if(isEnter(event))A.lookupTicket()">
       <button class="btn mini" onclick="A.lookupTicket()">录入</button>
     </div>
 
@@ -110,7 +112,7 @@ function vScan() {
   <section class="group">
     <button type="button" class="card sc-today" onclick="A.toggleScanLog()" aria-expanded="${!!sc.logOpen}">
       <div class="sc-t"><div class="sc-t-l">今日完成总数量</div><div class="sc-t-v num">${num(qty)}</div></div>
-      <div class="sc-t"><div class="sc-t-l">今日金额</div><div class="sc-t-v num">${money(amount)}</div></div>
+      <div class="sc-t"><div class="sc-t-l">今日金额</div><div class="sc-t-v num">${hidden ? "—" : money(amount)}</div></div>
       <span class="chev${sc.logOpen ? " up" : ""}">›</span>
     </button>
     ${sc.logOpen ? `<div class="card" style="margin-top:10px">${recs.length ? recs.map(r => {
@@ -123,7 +125,7 @@ function vScan() {
           <div class="row-main"><div class="row-label">${esc(name)}</div>
             <div class="row-sub">${sub} · ${HHMM(r.created_at)}</div></div>
           <div class="slog-qty num">${num(r.qty)}<span class="slog-unit">件</span></div>
-          ${can("scan.delete") ? `<div class="row-acts"><button class="act-btn danger ghost" onclick="A.delScan('${r.id}')">删除</button></div>` : ""}</div>`;
+          ${r.settle_id ? `<span class="tag ok">已结算</span>` : can("scan.delete") ? `<div class="row-acts"><button class="act-btn danger ghost" onclick="A.delScan('${r.id}')">删除</button></div>` : ""}</div>`;
   }).join("") : emptyHtml("今天还没有打点记录", "scan")}</div>` : ""}
   </section>`;
 }
@@ -146,7 +148,7 @@ function scanResultHtml() {
       <div class="proc-scan">
         ${sc.bundleProcs.map(p => `<div class="row-item">
           <div class="row-main"><div class="row-label">${esc(p.name)}${
-    p.show_price && p.unit_price !== null ? ` <span class="row-sub">${num(p.unit_price)}元</span>` : ""}</div>
+    p.unit_price !== null ? ` <span class="row-sub">${priceText(p.unit_price)}元</span>` : ""}</div>
             <div class="row-sub">已完成 ${num(p.done)} 件，剩余 ${num(p.remaining)} 件</div></div>
           <div class="row-acts">
             ${p.remaining <= 0 ? `<span class="tag ok">已完成</span>`
@@ -162,7 +164,6 @@ function scanResultHtml() {
 
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
 Object.assign(A, {
-  setScanDate(v) { if (!v) return; state.scan.date = v; state.scan.records = null; go("scan"); },
   // 协助扫菲：工作台的格子进来，先挑人再扫，打的点记在那个人名下
   proxyScan() {
     Object.assign(state.scan, { proxy: "", records: null, bundle: null, bundleOrder: null, bundleProcs: null });
@@ -215,7 +216,6 @@ Object.assign(A, {
         const r = await api("POST", "/scan", {
           ticketNo: state.scan.bundle.ticket_no, orderProcessId,
           qty: raw === "" ? undefined : Number(raw),   // 不填就是完成整扎剩余
-          date: state.scan.date,
           userId: (isProxyScan() && state.scan.proxy) || undefined
         });
         buzz(30);

@@ -5,15 +5,18 @@
 
 /* ---- 进页面前拉数据 ---- */
 LOADERS.paybed = async () => {
-  const r = state.rep;
+  const r = state.rep, last = newest("paybed");
   const q = new URLSearchParams({ from: state.pay.from, to: state.pay.to });
   if (r.bedKw.trim()) q.set("bedKw", r.bedKw.trim());
   if (r.styleKw.trim()) q.set("styleKw", r.styleKw.trim());
-  state.rep.orders = (await api("GET", "/payroll/by-order?" + q)).orders || [];
+  const d = await api("GET", "/payroll/by-order?" + q);
+  if (last()) r.orders = d.orders || [];
 };
 // 计件薪资明细跟薪资列表是同一笔账（/payroll/summary），只是列不同、不带结算操作
 LOADERS.paydetail = async () => {
+  const last = newest("paydetail");
   const sum = await api("GET", `/payroll/summary?from=${state.pay.from}&to=${state.pay.to}`);
+  if (!last()) return;
   state.rep.emp = sum.list || [];
   state.rep.empTotals = sum.totals || null;
 };
@@ -22,10 +25,11 @@ LOADERS.payflow = async () => {
   const q = new URLSearchParams({ from: state.pay.from, to: state.pay.to, page: r.page });
   if (route.id) q.set("orderId", route.id);
   if (r.userId) q.set("userId", r.userId);
+  if (r.styleId) q.set("styleId", r.styleId);
   if (r.status) q.set("status", r.status);
   if (r.kw.trim()) q.set("kw", r.kw.trim());
-  const seq = navSeq, d = await api("GET", "/payroll/details?" + q.toString());
-  if (seq === navSeq) state.rep.detail = d;   // 晚到的不要，不然会把上一个人的工资挂到这个人名下
+  const last = newest("payflow"), d = await api("GET", "/payroll/details?" + q.toString());
+  if (last()) r.detail = d;   // 晚到的不要，不然会把上一个人的工资挂到这个人名下
 };
 
 /* ---- 页面渲染 ---- */
@@ -164,6 +168,8 @@ function vPayFlow() {
         <button class="btn ghost mini block" onclick="go('payflow')">这张裁床单 · 点此看全部</button></label>` : ""}
       ${r.userId ? `<label class="field"><span>员工</span>
         <button class="btn ghost mini block" onclick="A.clearPdUser()">${esc(payUserName(r.userId))} · 点此看全部</button></label>` : ""}
+      ${r.styleId ? `<label class="field"><span>款式</span>
+        <button class="btn ghost mini block" onclick="A.clearPdStyle()">${esc(payStyleName(r.styleId))} · 点此看全部</button></label>` : ""}
     </div></div></section>`;
 
   const d = r.detail;
@@ -191,7 +197,7 @@ function vPayFlow() {
         <td class="num">${esc(String(x.ticket_no || "—"))}</td>
         <td>${esc([x.color, x.size].filter(Boolean).join(" / ") || "—")}</td>
         <td class="num">${num(x.qty)}</td>
-        <td class="num">${num(x.price)}</td>
+        <td class="num">${priceText(x.price)}</td>
         <td class="num">${money(x.amount)}</td>
         <td><span class="tag ${x.settled ? "ok" : "warn"}">${x.settled ? "已结算" : "待结算"}</span></td>
       </tr>`).join("")}</tbody>
@@ -202,10 +208,17 @@ function vPayFlow() {
 }
 
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
-async function reloadDetail() { state.rep.detail = null; render(); await loadView("payflow"); render(); }
+async function reloadDetail() {
+  state.rep.detail = null; render();
+  await loadView("payflow").then(render).catch((e) => { render(); toast((e && e.error) || "加载失败"); });
+}
 const payUserName = (id) => {
   const u = ((state.pay.opts || {}).users || []).find((x) => x.id === id);
   return u ? u.name : "指定员工";
+};
+const payStyleName = (id) => {
+  const s = ((state.pay.opts || {}).styles || []).find((x) => x.id === id);
+  return s ? s.code || s.name : "指定款式";
 };
 Object.assign(A, {
   // 按裁床单查看的两个筛选框
@@ -225,17 +238,21 @@ Object.assign(A, {
     render();
   },
   resetPeFilter() {
-    Object.assign(state.rep, { empKw: "", emp: null });
-    Object.assign(state.pay, { from: monthStr() + "-01", to: monthEndStr() });
+    // 区间是几个薪资页共用的，改了就把各页的旧数据一起清掉（跟 setPayFilter 一样）
+    Object.assign(state.rep, { empKw: "", emp: null, orders: null, detail: null });
+    Object.assign(state.pay, { from: monthStr() + "-01", to: monthEndStr(), month: monthStr(), list: null, picked: [] });
     render();
     loadView("paydetail").then(render).catch((e) => { render(); toast((e && e.error) || "加载失败"); });
   },
   // 「薪资明细」：带着这个人跳到打点明细
   payFlowOf(userId) {
-    Object.assign(state.rep, { userId, page: 1, detail: null, kw: "", status: "" });
-    go("payflow");
+    // 薪资列表筛了床次/款式，明细也只看这些，不然跟点的那一行对不上
+    const p = route.v === "payroll" ? state.pay : {};
+    Object.assign(state.rep, { userId, styleId: p.styleId || "", page: 1, detail: null, kw: "", status: "" });
+    go("payflow", p.orderId || null);
   },
   clearPdUser() { state.rep.userId = ""; state.rep.page = 1; reloadDetail(); },
+  clearPdStyle() { state.rep.styleId = ""; state.rep.page = 1; reloadDetail(); },
   setPdStatus(v) { state.rep.status = v; state.rep.page = 1; reloadDetail(); },
   setPdKw: debouncedSearch("_pdT", "pd-kw", 300, (v) => { state.rep.kw = v; state.rep.page = 1; }, () => loadView("payflow")),
   setPdPage(n) { state.rep.page = Math.max(1, n); reloadDetail(); window.scrollTo(0, 0); }

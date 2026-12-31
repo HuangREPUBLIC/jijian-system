@@ -3,9 +3,14 @@
 
 /* ---- 页面渲染 ---- */
 // 重绘前先把款式名/模板名/工序表输入框的值兜回 state，否则重绘会用旧值覆盖用户刚打的字
+// 接口给的款式工序 → 工序编辑器条目。id 要一路带着，保存时后端靠它认出改了名的是同一道
+const procToPe = (x) => ({
+  id: x.id, name: x.name, unitPrice: x.unit_price, dailyQuota: x.daily_quota,
+  prices: x.prices || {}, showPrice: x.show_price !== false, visibleRoles: x.visible_roles || []
+});
 // 模板里存的工序条目 → 工序编辑器条目
 const tplItemsToPe = items => items.map((it) => ({
-  name: it.name || "", unitPrice: Number(it.unitPrice) || 0,
+  name: it.name || "", unitPrice: it.unitPrice === null ? null : Number(it.unitPrice) || 0,
   dailyQuota: it.dailyQuota === undefined ? "" : it.dailyQuota,
   prices: it.prices || {}, showPrice: it.showPrice !== false, visibleRoles: it.visibleRoles || []
 }));
@@ -15,9 +20,9 @@ const tplItemsToPe = items => items.map((it) => ({
 // 工价 = 日工资基数 ÷ 日定额（例：日定额 909 件 → 约 0.11 元/件）；基数存后端设置，这里是本地缓存，默认 100
 const dailyWage = () => Number(state.dailyWage) || 100;
 const PRICE_MODES = [["default", "默认单价"], ["size", "分码单价"], ["role", "分岗位单价"]];
-function peTotal() {
-  return (state.pe.items || []).reduce((s, it) => s + (Number(it.unitPrice) || 0), 0);
-}
+// 有看不到工价的工序就不给合计（null），不然是个偏小的错数。模板列表也用它
+const priceSum = (items) => (items.some((it) => it.unitPrice === null) ? null
+  : items.reduce((s, it) => s + (Number(it.unitPrice) || 0), 0));
 // 切模式前先看有没有设过多单价：跟参考系统一致，有多单价就不让直接切，先让用户清掉
 function peHasMultiPrices() {
   return (state.pe.items || []).some((it) => it.prices && Object.keys(it.prices).some((k) => it.prices[k] !== "" && it.prices[k] !== null));
@@ -35,7 +40,7 @@ function procEditorHtml() {
   // 同一张表两处用：编模板看 tpl.edit，编某个款式的工序看 style.process；没权限就把输入框换成文字
   const ed = state.tplEditing ? can("tpl.edit") : can("style.process");
   return `<section class="group"><div class="sum-bar">
-      <div class="sum-item"><div class="sum-num num">${num(peTotal())}</div><div class="sum-label">默认工价合计</div></div>
+      <div class="sum-item"><div class="sum-num num">${priceText(priceSum(pe.items))}</div><div class="sum-label">默认工价合计</div></div>
       <div class="sum-item"><div class="sum-num num">${pe.items.length}</div><div class="sum-label">工序数量合计</div></div>
     </div></section>
 
@@ -76,7 +81,7 @@ function procEditorHtml() {
           <input class="in num" type="number" inputmode="decimal" step="any" value="${esc(it.unitPrice)}"
             onchange="A.peSetPrice(${i},this.value)" aria-label="工价">
           <button type="button" onclick="A.peStep(${i},1)" aria-label="增加工价">＋</button></div>`
-        : `<span class="num">${num(it.unitPrice)}</span>`}</td>
+        : `<span class="num">${priceText(it.unitPrice)}</span>`}</td>
         <td class="pe-c-quota" data-label="日定额（件/天）">${ed
         ? `<input class="in num pe-quota" type="number" inputmode="numeric" step="any"
           value="${esc(it.dailyQuota === undefined || it.dailyQuota === null ? "" : it.dailyQuota)}"
@@ -87,7 +92,7 @@ function procEditorHtml() {
           value="${esc((it.prices && it.prices[c] !== undefined && it.prices[c] !== null) ? it.prices[c] : "")}"
           placeholder="${num(it.unitPrice)}"
           onchange="A.peSetSubPrice(${i},'${jsArg(c)}',this.value)">`
-          : `<span class="num">${num((it.prices && it.prices[c] !== undefined && it.prices[c] !== null && it.prices[c] !== "") ? it.prices[c] : it.unitPrice)}</span>`}</td>`).join("")}
+          : `<span class="num">${priceText((it.prices && it.prices[c] !== undefined && it.prices[c] !== null && it.prices[c] !== "") ? it.prices[c] : it.unitPrice)}</span>`}</td>`).join("")}
         <td class="pe-c-show" data-label="显示价格">${ed
         ? `<button class="sw ${it.showPrice ? "on" : ""}" onclick="A.peToggleShow(${i})"
           aria-label="显示价格" role="switch" aria-checked="${!!it.showPrice}"><i></i></button>`
@@ -214,7 +219,7 @@ Object.assign(A, {
   peCollect() {
     A.peSyncNames();
     return state.pe.items.filter((it) => String(it.name || "").trim()).map((it) => ({
-      name: String(it.name).trim(),
+      id: it.id, name: String(it.name).trim(),
       priceMode: state.pe.mode,
       unitPrice: Number(it.unitPrice) || 0,
       dailyQuota: it.dailyQuota === "" || it.dailyQuota === undefined ? "" : Number(it.dailyQuota),
@@ -223,9 +228,11 @@ Object.assign(A, {
       visibleRoles: it.visibleRoles || []
     }));
   },
-  async peSubmit() {
-    const items = A.peCollect();
-    await run(() => api("PUT", `/styles/${state.pe.styleId}/processes`, { items }), "工序已保存");
-    go("styles");
+  peSubmit() {
+    return guard("peSubmit", async () => {
+      const items = A.peCollect();
+      // 没存上就留在这一页，别把填好的工序丢了
+      if (await run(() => api("PUT", `/styles/${state.pe.styleId}/processes`, { items }), "工序已保存")) go("styles");
+    });
   },
 });

@@ -120,6 +120,8 @@ function go(v, id, opt) {
   // 只读账号就算拿到深链接也进不了编菲表单（后端也会拒，这里只是不让人白填一遍）
   if (v === "cutform" && me() && !can("cut.create")) { v = "styles"; id = null; }
   id = id || null;
+  // 筛选框里打了字还没提交就换页：先让它在原来那页提交完。等换页拆节点时才触发，会画到一半又画一遍然后报错
+  if (document.activeElement) document.activeElement.blur();
   const same = route.v === v && route.id === id, y = window.scrollY;
   if (state.scan.camOn && v !== "scan" && v !== "scanproxy") A.stopCamera();
   if (v !== "processes") { state.tplEditing = null; }

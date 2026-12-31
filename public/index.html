@@ -47,11 +47,6 @@
   <div id="print-root" aria-hidden="true"></div>
   <div class="msg" id="msg" role="status"></div>
   <div class="mask" id="mask"></div>
-  <script>
-    // 锁定屏幕：禁止手机上双指/双击缩放整个页面
-    document.addEventListener("gesturestart", function (e) { e.preventDefault(); }, { passive: false });
-    document.addEventListener("dblclick", function (e) { e.preventDefault(); }, { passive: false });
-  </script>
   <!-- 前端代码按功能拆在 /js/ 下，顺序不能乱：util → brand → state → 通用件 → 各功能 → boot 最后（说明见 docs/前端结构.md） -->
   <script src="/js/util.js"></script>
   <script src="/js/brand.js"></script>

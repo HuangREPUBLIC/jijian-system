@@ -43,7 +43,7 @@ function vMine() {
     <div class="card">
       <label class="field"><span>新密码</span><input class="in" type="password" id="my-p1" autocomplete="new-password"></label>
       <label class="field"><span>确认新密码</span><input class="in" type="password" id="my-p2" autocomplete="new-password"
-        onkeydown="if(event.key==='Enter')A.changeMyPw()"></label>
+        onkeydown="if(isEnter(event))A.changeMyPw()"></label>
       <div class="btn-row"><button class="btn" onclick="A.changeMyPw()">确认修改</button></div>
     </div>
   </section>
@@ -66,6 +66,16 @@ function vMine() {
   </div></section>`;
 }
 
+// 这台设备退订推送；本来就没订返回 false。关开关和退出登录共用
+async function pushOff() {
+  const reg = "serviceWorker" in navigator && await navigator.serviceWorker.getRegistration();
+  const cur = reg && reg.pushManager && await reg.pushManager.getSubscription();
+  if (!cur) return false;
+  await cur.unsubscribe();                     // 先断本机的：没网时后端通知不到，这台手机也不会再收
+  await api("POST", "/push/unsubscribe", { endpoint: cur.endpoint }).catch(() => {});
+  return true;
+}
+
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
 Object.assign(A, {
   // VAPID 公钥是 base64url，要转成 Uint8Array 才能传给 pushManager.subscribe
@@ -73,12 +83,7 @@ Object.assign(A, {
     if (!("serviceWorker" in navigator) || !("PushManager" in window)) return toast("这个浏览器不支持系统推送");
     try {
       const reg = await navigator.serviceWorker.ready;
-      const cur = await reg.pushManager.getSubscription();
-      if (cur) {
-        await api("POST", "/push/unsubscribe", { endpoint: cur.endpoint }).catch(() => {});
-        await cur.unsubscribe();
-        state.pushOn = false; render(); return toast("已关闭系统推送");
-      }
+      if (await pushOff()) { state.pushOn = false; render(); return toast("已关闭系统推送"); }
       if (Notification.permission !== "granted" && (await Notification.requestPermission()) !== "granted") {
         return toast("你拒绝了通知权限，可以在浏览器设置里改回来");
       }

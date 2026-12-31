@@ -403,8 +403,7 @@ async function call(method, p, token, body) {
   ok(stList.j.settlements[0].user_phone, "结算记录带上手机号");
   ok(stList.j.settlements[0].period_from === "2026-09-01" && stList.j.settlements[0].period_to === "2026-09-30",
     "结算记录记下了结的是哪一段工期");
-  const today = new Date(), d2 = (n) => String(n).padStart(2, "0");
-  const todayStr = `${today.getFullYear()}-${d2(today.getMonth() + 1)}-${d2(today.getDate())}`;
+  const todayStr = require("../server/daytime").cnToday();
   ok((await call("GET", `/payroll/settlements?from=${todayStr}&to=${todayStr}`, aT)).j.settlements.length === 1,
     "按结算日期（今天结的）筛得到");
   ok((await call("GET", "/payroll/settlements?from=2000-01-01&to=2000-01-02", aT)).j.settlements.length === 0,

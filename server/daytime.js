@@ -13,4 +13,13 @@ function cnToday() {
   return cnDayStr(new Date());
 }
 
-module.exports = { cnDayStr, cnToday };
+// 真实存在的 "YYYY-MM-DD"。前端传来的日期一律先过这一关：2026-02-30、「9月1号」都不收
+function isDay(v) {
+  const d = typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? new Date(v + "T00:00:00Z") : null;
+  return !!d && !isNaN(d) && d.toISOString().slice(0, 10) === v;
+}
+
+// 某个中国日期零点的时间戳，按 created_at 筛日期时用
+const cnDayStart = (day) => Date.parse(day + "T00:00:00Z") - CN_OFFSET_MS;
+
+module.exports = { cnDayStr, cnToday, isDay, cnDayStart };

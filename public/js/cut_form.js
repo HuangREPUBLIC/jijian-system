@@ -198,36 +198,38 @@ Object.assign(A, {
     render();
   },
   cfClear() { state.cf.cells = {}; state.cf.customNos = {}; state.cf.vatNos = {}; render(); },
-  async cfSubmit() {
-    const cf = state.cf;
-    // 输入框用的是 onchange，用户没失焦时 state 还是旧值，提交前从 DOM 兜一次
-    // customer 现在是选择器不是输入框，不能再从 DOM 兜（会读成 undefined 把已选的清掉）
-    ["bedNo", "docNo", "orderNo", "bedNote", "ticketNote", "companyName"].forEach(k => {
-      const el = $("cf-" + k); if (el) cf[k] = el.value.trim();
-    });
-    if (!cf.bedNo) return toast("请填写床次");
-    if (!cf.cutDate) return toast("请选择裁床日期");
-    if (!cf.colors.length || !cf.sizes.length) return toast("请选择颜色和尺码");
-    const cells = {};
-    Object.keys(cf.cells).forEach(k => {
-      const c = cf.cells[k];
-      const input = Number(c.input) || 0, bundles = Number(c.bundles) || 0;
-      if (input > 0 && bundles > 0) cells[k] = { input, bundles };
-    });
-    if (!Object.keys(cells).length) return toast("裁床表还没填件数");
-    try {
-      const r = await api("POST", "/cut-orders", {
-        styleId: cf.styleId, bedNo: Number(cf.bedNo), docNo: cf.docNo, customer: cf.customer,
-        cutDate: cf.cutDate, shipDate: cf.shipDate, orderNo: cf.orderNo,
-        bedNote: cf.bedNote, ticketNote: cf.ticketNote, companyName: cf.companyName,
-        colors: cf.colors, sizes: cf.sizes, cells,
-        startNo: cf.startNo, multiple: cf.multiple,
-        customNos: cf.customNo ? cf.customNos : undefined,
-        vatNos: cf.customVat ? cf.vatNos : undefined
+  cfSubmit() {
+    return guard("cfSubmit", async () => {
+      const cf = state.cf;
+      // 输入框用的是 onchange，用户没失焦时 state 还是旧值，提交前从 DOM 兜一次
+      // customer 现在是选择器不是输入框，不能再从 DOM 兜（会读成 undefined 把已选的清掉）
+      ["bedNo", "docNo", "orderNo", "bedNote", "ticketNote", "companyName"].forEach(k => {
+        const el = $("cf-" + k); if (el) cf[k] = el.value.trim();
       });
-      toast(`已生成 ${r.order.total_bundles} 张菲票，共 ${num(r.order.total_qty)} 件`);
-      state.cf = null;                 // 用完就丢，下次进来是干净的表单
-      go("cutview", r.order.id);
-    } catch (e) { toast((e && e.error) || "生成失败"); }
+      if (!cf.bedNo) return toast("请填写床次");
+      if (!cf.cutDate) return toast("请选择裁床日期");
+      if (!cf.colors.length || !cf.sizes.length) return toast("请选择颜色和尺码");
+      const cells = {};
+      Object.keys(cf.cells).forEach(k => {
+        const c = cf.cells[k];
+        const input = Number(c.input) || 0, bundles = Number(c.bundles) || 0;
+        if (input > 0 && bundles > 0) cells[k] = { input, bundles };
+      });
+      if (!Object.keys(cells).length) return toast("裁床表还没填件数");
+      try {
+        const r = await api("POST", "/cut-orders", {
+          styleId: cf.styleId, bedNo: Number(cf.bedNo), docNo: cf.docNo, customer: cf.customer,
+          cutDate: cf.cutDate, shipDate: cf.shipDate, orderNo: cf.orderNo,
+          bedNote: cf.bedNote, ticketNote: cf.ticketNote, companyName: cf.companyName,
+          colors: cf.colors, sizes: cf.sizes, cells,
+          startNo: cf.startNo, multiple: cf.multiple,
+          customNos: cf.customNo ? cf.customNos : undefined,
+          vatNos: cf.customVat ? cf.vatNos : undefined
+        });
+        toast(`已生成 ${r.order.total_bundles} 张菲票，共 ${num(r.order.total_qty)} 件`);
+        state.cf = null;                 // 用完就丢，下次进来是干净的表单
+        go("cutview", r.order.id);
+      } catch (e) { toast((e && e.error) || "生成失败"); }
+    });
   },
 });

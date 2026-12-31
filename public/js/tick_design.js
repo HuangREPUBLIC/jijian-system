@@ -37,7 +37,7 @@ LOADERS.tickdesign = async () => {
 /* ---- 页面渲染 ---- */
 function vTickDesign() {
   const td = state.td;
-  if (td.list === null) return skeletonHtml(4);
+  if (td.list === null || !td.draft) return skeletonHtml(4);   // 打印菲票页也会填 list，那时还没有画布
   return `<section class="group"><div class="seg">
       <button class="${td.tab === "list" ? "" : "on"}" onclick="A.tdTab('design')">菲票模板设计</button>
       <button class="${td.tab === "list" ? "on" : ""}" onclick="A.tdTab('list')">模板列表</button>
@@ -272,6 +272,7 @@ Object.assign(A, {
   /* 画布上的拖动与拉伸：pointer 事件一套管鼠标和手指 */
   tdCanvasDown(e) {
     const hit = e.target.closest("[data-i]");
+    if (document.activeElement) document.activeElement.blur();   // 属性框里没提交的字先存进原来那个组件，再换选中
     const canvas = $("td-canvas");
     if (!hit) { if (state.td.sel !== null) { state.td.sel = null; render(); } return; }
     const i = Number(hit.dataset.i);
@@ -354,15 +355,41 @@ Object.assign(A, {
       onOk: () => {
         let o;
         try { o = JSON.parse(val("td-json")); } catch (e) { toast("不是合法的 JSON"); return false; }
-        if (!o || !Array.isArray(o.items)) { toast("JSON 里没有 items"); return false; }
-        // 导入的是"一份新模板的内容"，不继承当前这份的 id，免得一导入就把原模板覆盖了
-        state.td.draft = Object.assign(blankTpl(), o, { id: "" });
-        state.td.draft.items.forEach((it) => clampItem(it, state.td.draft));
-        state.td.sel = null; render(); toast("已导入，确认后点保存");
+        const tpl = readTpl(o);
+        if (!tpl) { toast("里面没有能用的菲票组件"); return false; }
+        const lost = o.items.length - tpl.items.length;
+        state.td.draft = tpl; state.td.sel = null; state.td.tab = "design"; render();
+        toast(lost ? `已导入，有 ${lost} 个组件认不出来或超过 60 个，没带进来` : "已导入，确认后点保存");
         return true;
       } });
   }
 });
+
+// 粘进来的 JSON → 模板。只取认识的字段和类型，规则跟后端 cleanTicketTpl 一样，不然屏幕上看着对、存完变样。
+// 不带 id：导入的是一份新模板，免得一导入就把正在画的那份覆盖了
+function readTpl(o) {
+  const n = (v, dflt, min, max) => Math.min(max, Math.max(min, v === null || v === "" || !isFinite(v) ? dflt : Number(v)));
+  const raw = (o && Array.isArray(o.items) ? o.items : [])
+    .filter((it) => it && ["field", "text", "line", "qr"].includes(it.type) && (it.type !== "field" || FIELD_LABEL[it.field]))
+    .slice(0, 60);
+  if (!raw.length) return null;
+  const d = Object.assign(blankTpl(), {
+    name: String(o.name || "").slice(0, 40), widthMm: n(o.widthMm, 40, 10, 300), heightMm: n(o.heightMm, 60, 10, 300),
+    paper: PAPERS.some(([k]) => k === o.paper) ? o.paper : "none"
+  });
+  d.items = raw.map((it) => {
+    const base = NEW_ITEM[it.type];
+    const x = {
+      type: it.type, field: it.type === "field" ? it.field : null,
+      x: n(it.x, 0, 0, 300), y: n(it.y, 0, 0, 300), w: n(it.w, base.w, 1, 300), h: n(it.h, base.h, 0.3, 300),
+      text: String(it.text || "").slice(0, 120), fontSize: n(it.fontSize, 9, 4, 72), bold: !!it.bold,
+      font: safeFont(it.font), align: ["left", "center", "right"].includes(it.align) ? it.align : "left"
+    };
+    clampItem(x, d);
+    return x;
+  });
+  return d;
+}
 
 // 组件不能跑到画布外面：拖到边上就贴边停住
 function clampItem(it, d) {

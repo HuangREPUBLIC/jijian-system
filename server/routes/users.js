@@ -6,6 +6,7 @@ const { AUTH_TREE, ALL_IDS, PARENT_OF } = require("../auth_tree");
 const A = require("../auth");
 const { logOp } = require("../oplog");
 const { notifyUsers } = require("../notify");
+const { isDay, cnDayStart } = require("../daytime");
 const { wrapAsync } = require("../async_router");
 const { roleLabelWith } = require("./shared");
 
@@ -79,7 +80,7 @@ router.get("/join-requests", A.authRequired, async (req, res) => {
   res.json({ list: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, createdAt: r.created_at })) });
 });
 
-router.post("/join-requests/:id/approve", A.authRequired, A.managerRequired, async (req, res) => {
+router.post("/join-requests/:id/approve", A.authRequired, async (req, res) => {
   const { role, deptId } = req.body || {};
   // 锁住这条申请再处理：两个管理员同时点通过 / 拒绝，只有先到的那个生效
   const conn = await pool.getConnection();
@@ -100,7 +101,7 @@ router.post("/join-requests/:id/approve", A.authRequired, A.managerRequired, asy
   res.json({ user: A.userPublic(await A.userById(j.id)) });
 });
 
-router.delete("/join-requests/:id", A.authRequired, A.managerRequired, async (req, res) => {
+router.delete("/join-requests/:id", A.authRequired, async (req, res) => {
   const j = await db.prepare("SELECT * FROM jj_join_applies WHERE id = ?").get(req.params.id);
   const r = j && await db.prepare("DELETE FROM jj_join_applies WHERE id = ?").run(j.id);
   if (!r || !r.affectedRows) return res.status(404).json({ error: "这条申请已经处理过了" });
@@ -242,7 +243,7 @@ router.delete("/depts/:id", A.authRequired, async (req, res) => {
 });
 
 // 管理员手动建号，初始密码默认 123456
-router.post("/users", A.authRequired, A.managerRequired, async (req, res) => {
+router.post("/users", A.authRequired, async (req, res) => {
   const { name, phone, role, password, deptId } = req.body || {};
   if (!name || !phone) return res.status(400).json({ error: "请填写姓名和手机号" });
   const phoneT = String(phone).trim();
@@ -256,7 +257,7 @@ router.post("/users", A.authRequired, A.managerRequired, async (req, res) => {
 });
 
 // 重置密码：员工忘记密码时管理员在「管理」页面里重置，不传就是默认的 123456
-router.post("/users/:id/reset-password", A.authRequired, A.managerRequired, async (req, res) => {
+router.post("/users/:id/reset-password", A.authRequired, async (req, res) => {
   const u = await A.userById(req.params.id);
   if (!u || u.deleted) return res.status(404).json({ error: "员工不存在" });
   const { password } = req.body || {};
@@ -265,7 +266,7 @@ router.post("/users/:id/reset-password", A.authRequired, A.managerRequired, asyn
   res.json({ ok: true });
 });
 
-router.patch("/users/:id", A.authRequired, A.managerRequired, async (req, res) => {
+router.patch("/users/:id", A.authRequired, async (req, res) => {
   const u = await A.userById(req.params.id);
   if (!u || u.deleted) return res.status(404).json({ error: "员工不存在" });
   const { name, phone, role, deptId } = req.body || {};
@@ -285,7 +286,7 @@ router.patch("/users/:id", A.authRequired, A.managerRequired, async (req, res) =
 });
 
 // 复职：把软删标记去掉。手机号在他离职后被新账号占了就不能恢复，否则两条记录同号登不进去
-router.post("/users/:id/restore", A.authRequired, A.managerRequired, async (req, res) => {
+router.post("/users/:id/restore", A.authRequired, async (req, res) => {
   const u = await A.userById(req.params.id);
   if (!u) return res.status(404).json({ error: "员工不存在" });
   if (!u.deleted) return res.status(400).json({ error: "该员工在职中" });
@@ -296,7 +297,7 @@ router.post("/users/:id/restore", A.authRequired, A.managerRequired, async (req,
   res.json({ ok: true });
 });
 
-router.delete("/users/:id", A.authRequired, A.managerRequired, async (req, res) => {
+router.delete("/users/:id", A.authRequired, async (req, res) => {
   const u = await A.userById(req.params.id);
   if (!u || u.deleted) return res.status(404).json({ error: "员工不存在" });
   await db.prepare("UPDATE users SET deleted=1 WHERE id=?").run(u.id);
@@ -308,7 +309,7 @@ router.delete("/users/:id", A.authRequired, A.managerRequired, async (req, res) 
 // 操作记录：按场景/关键词/时间筛，分页。场景名直接取权限树，不另维护一份对照表。
 const OP_PAGE_SIZE = 50;
 const SCENE_NAME = Object.fromEntries(AUTH_TREE.map((n) => [n.id, n.name]));
-const OP_SCENES = ["styles", "cut", "prod", "pay", "staff", "tpl"];
+const OP_SCENES = ["styles", "cut", "prod", "scan", "pay", "staff", "tpl"];
 
 router.get("/operations", A.authRequired, async (req, res) => {
   const { scene, kw, from, to } = req.query;
@@ -320,8 +321,8 @@ router.get("/operations", A.authRequired, async (req, res) => {
     where.push("(l.action LIKE ? OR u.name LIKE ?)"); args.push(like, like);
   }
   // from/to 是 YYYY-MM-DD，to 当天也要算进去，所以取到第二天零点
-  if (from) { where.push("l.created_at >= ?"); args.push(new Date(from + "T00:00:00").getTime()); }
-  if (to) { where.push("l.created_at < ?"); args.push(new Date(to + "T00:00:00").getTime() + 86400000); }
+  if (isDay(from)) { where.push("l.created_at >= ?"); args.push(cnDayStart(from)); }
+  if (isDay(to)) { where.push("l.created_at < ?"); args.push(cnDayStart(to) + 86400000); }
   const cond = where.length ? "WHERE " + where.join(" AND ") : "";
   const FROM = "FROM jj_operation_log l LEFT JOIN users u ON u.id = l.user_id " + cond;
 

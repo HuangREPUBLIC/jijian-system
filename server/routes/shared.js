@@ -1,5 +1,7 @@
 "use strict";
 const { getSetting } = require("../db");
+const A = require("../auth");
+const { priceHidden } = require("../pricing");
 // 多个路由文件共用的辅助函数（字段名对照、改动描述、取整、用户展示信息等）。
 
 const jsonParseSafe = (s, fallback) => { try { return s ? JSON.parse(s) : fallback; } catch (e) { return fallback; } };
@@ -32,4 +34,13 @@ function roleLabelWith(roles, roleKey) {
 const DEFAULT_FLAGS = { hidePrice: true, printAutoClose: false };
 const getFlags = async () => Object.assign({}, DEFAULT_FLAGS, (await getSetting("flags", {})) || {});
 
-module.exports = { jsonParseSafe, changeWhat, roleLabelWith, DEFAULT_FLAGS, getFlags };
+// 工价隐藏必须在后端剥掉：前端隐藏只是不显示，抓包还能看到原文。所有带工价的接口都走这一个函数。
+// 要定价、要算工资的人看全部；「配置信息」里关掉工价显示配置之后，工序上勾的隐藏就不生效
+const seesAllPrices = async (user) => A.can(user, "pay") || A.can(user, "style.process") || A.can(user, "tpl.edit")
+  || !(await getFlags()).hidePrice;
+async function stripPrices(user, procs) {
+  if (await seesAllPrices(user)) return procs;
+  return procs.map((p) => priceHidden(p, user.role) ? Object.assign({}, p, { unit_price: null, prices: null }) : p);
+}
+
+module.exports = { jsonParseSafe, changeWhat, roleLabelWith, DEFAULT_FLAGS, getFlags, seesAllPrices, stripPrices };

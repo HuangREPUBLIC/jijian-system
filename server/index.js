@@ -10,7 +10,7 @@ const { reloadRoleAuth } = require("./auth");
 const app = express();
 app.use(express.json({ limit: "8mb" })); // 款式图片以 base64 存库，放宽请求体上限
 app.use("/api", api);
-app.use("/uploads", express.static(UPLOAD_DIR, { maxAge: "7d" }));
+app.use("/uploads", express.static(UPLOAD_DIR, { maxAge: "7d", setHeaders: (res) => res.setHeader("X-Content-Type-Options", "nosniff") }));
 
 // 前端静态资源（PWA）
 const PUBLIC = path.join(__dirname, "..", "public");
@@ -35,8 +35,11 @@ app.use(express.static(PUBLIC));
 app.get(/^\/(?!api|uploads).*/, (req, res) => res.sendFile(path.join(PUBLIC, "index.html")));
 
 app.use((err, req, res, next) => {
+  // 请求本身的问题（内容太大、JSON 不对）说清楚；其余是程序或数据库出错，原文只进日志，不给前端看
+  if (err.status === 413 || err.code === "LIMIT_FILE_SIZE") return res.status(413).json({ error: "内容太大，请压缩图片后再试" });
+  if (err.status >= 400 && err.status < 500) return res.status(err.status).json({ error: "请求内容不对" });
   console.error(err);
-  res.status(err.status || 500).json({ error: err.message || "服务器出错" });
+  res.status(500).json({ error: "服务器出错，请稍后再试" });
 });
 
 const PORT = process.env.PORT || 3001;

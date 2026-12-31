@@ -39,7 +39,7 @@ function renderModal() {
   if (o.input) {
     const i = $("m-input");
     i.value = o.value || "";
-    i.onkeydown = (e) => { if (e.key === "Enter" && !e.isComposing) A.modalOk(); };
+    i.onkeydown = (e) => { if (isEnter(e)) A.modalOk(); };
     setTimeout(() => { i.focus(); try { i.select(); } catch (x) { } }, 60);
   }
   attachSheetDrag(mask.querySelector(".modal"));
@@ -104,7 +104,7 @@ function monthFieldHtml(id, v, onChange) {
   }
   A._monthCb[id] = onChange;
   const m = String(v || monthStr()).match(/^(\d{4})-(\d{2})$/) || [];
-  const y0 = new Date().getFullYear();
+  const y0 = Number(monthStr().slice(0, 4));
   const years = [y0 - 2, y0 - 1, y0, y0 + 1];
   const months = Array.from({ length: 12 }, (_, i) => String(i + 1).padStart(2, "0"));
   return `<div style="display:flex;gap:8px">
@@ -129,7 +129,7 @@ function selectHtml(id, opts, cur, onChange, placeholder) {
 function searchbarHtml(id, value, ph, handler) {
   return `<div class="searchbar"><span class="sb-ic">${icon("search")}</span>
     <input id="${id}" type="search" placeholder="${esc(ph)}" value="${esc(value || "")}" enterkeyhint="search"
-      autocomplete="off" oninput="${handler}(this.value)" ${IME_ATTRS}>
+      autocomplete="off" oninput="${handler}(this.value)">
     ${value ? `<button type="button" class="sb-clear" aria-label="清除" onclick="${handler}('');var i=document.getElementById('${id}');if(i){i.value='';i.focus()}">${icon("close")}</button>` : ""}</div>`;
 }
 

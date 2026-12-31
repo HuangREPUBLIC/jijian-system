@@ -5,13 +5,12 @@ const express = require("express");
 const { db, pool, uid } = require("./db");
 const A = require("./auth");
 const { planBundles, duplicateBundleNos } = require("./cutting");
-const { visibleTo } = require("./pricing");
 const { logOp } = require("./oplog");
 const { notifyManagers } = require("./notify");
-const { cnDayStr } = require("./daytime");
+const { cnDayStr, isDay } = require("./daytime");
 const { qrSvg } = require("./qr");
 const { wrapAsync } = require("./async_router");
-const { getFlags } = require("./routes/shared");
+const { stripPrices } = require("./routes/shared");
 
 const router = express.Router();
 wrapAsync(router, ["get", "post", "put", "patch", "delete"]);
@@ -43,6 +42,10 @@ async function doneByProcess(bundleId) {
     .all(bundleId);
   return Object.fromEntries(rows.map((r) => [r.order_process_id, Number(r.done) || 0]));
 }
+
+// 一张单的工序，给这个人看的版本（藏起来的工价已经剥掉）
+const visibleProcs = async (user, orderId) => stripPrices(user,
+  await db.prepare("SELECT * FROM jj_cut_order_processes WHERE order_id=? AND deleted=0 ORDER BY seq ASC").all(orderId));
 
 /* ---------------- 建单 / 复制 / 同步工序共用的写入（都在调用方的事务连接里跑） ---------------- */
 async function insertOrder(conn, o) {
@@ -78,6 +81,15 @@ const PATCH_FIELD_LABELS = {
   docNo: "单号", customer: "客户", cutDate: "裁床日期", shipDate: "出货日期",
   orderNo: "订单号", bedNote: "床次备注", ticketNote: "菲票备注", companyName: "公司名称"
 };
+
+/* ---------------- 床次在同款式下唯一 ---------------- */
+// MySQL 不支持 WHERE deleted=0 的部分唯一索引，只能应用层判重。必须在 nextTicketRange 之后查：
+// 它锁住了取号那一行，两个人同时建单会排队，后来的那个这里就能看到前一个刚建的单
+async function bedTaken(conn, styleId, bedNo) {
+  const [rows] = await conn.query(
+    "SELECT id FROM jj_cut_orders WHERE style_id=? AND bed_no=? AND deleted=0 LOCK IN SHARE MODE", [styleId, bedNo]);
+  return rows.length > 0;
+}
 
 /* ---------------- 菲票号：全局自增，存在 settings 里 ---------------- */
 // 用连接内的 FOR UPDATE 取号，避免两张单同时生成时撞号。起始 36000 贴近现场纸质票的量级。
@@ -123,7 +135,7 @@ async function progressByOrders(orderIds) {
   const ph = orderIds.map(() => "?").join(",");
   // 分组带上 order_id 才跟 idx_jjscan_order 的顺序一致，直接按索引走；少了它要建临时表，慢十几倍
   const [procRows, bundleRows, scanRows] = await Promise.all([
-    db.prepare(`SELECT id, order_id FROM jj_cut_order_processes WHERE order_id IN (${ph})`).all(...orderIds),
+    db.prepare(`SELECT id, order_id FROM jj_cut_order_processes WHERE order_id IN (${ph}) AND deleted=0`).all(...orderIds),
     db.prepare(`SELECT id, order_id, qty FROM jj_cut_bundles WHERE order_id IN (${ph})`).all(...orderIds),
     db.prepare(
       `SELECT bundle_id, order_process_id, SUM(qty) AS done FROM jj_scan_records
@@ -172,21 +184,17 @@ function buildSummary(order, bundles) {
 }
 
 /* ---------------- 创建裁床单 + 生成菲票（一个事务） ---------------- */
-router.post("/cut-orders", A.authRequired, A.managerRequired, async (req, res) => {
+router.post("/cut-orders", A.authRequired, async (req, res) => {
   const b = req.body || {};
   const style = await db.prepare("SELECT * FROM jj_styles WHERE id=? AND deleted=0").get(b.styleId);
   if (!style) return res.status(400).json({ error: "款式不存在" });
   const bedNo = Math.floor(Number(b.bedNo));
   if (!bedNo || bedNo < 1) return res.status(400).json({ error: "请填写床次" });
-  if (!b.cutDate) return res.status(400).json({ error: "请选择裁床日期" });
+  if (!isDay(b.cutDate)) return res.status(400).json({ error: "请选择裁床日期" });
+  if (b.shipDate && !isDay(b.shipDate)) return res.status(400).json({ error: "交货日期不对" });
   const colors = Array.isArray(b.colors) ? b.colors : [];
   const sizes = Array.isArray(b.sizes) ? b.sizes : [];
   if (!colors.length || !sizes.length) return res.status(400).json({ error: "请选择颜色和尺码" });
-
-  // 床次在同款式下唯一：MySQL 不支持 WHERE deleted=0 的部分唯一索引，跟 users.phone 一样应用层判重
-  const dupBed = await db.prepare(
-    "SELECT id FROM jj_cut_orders WHERE style_id=? AND bed_no=? AND deleted=0").get(style.id, bedNo);
-  if (dupBed) return res.status(400).json({ error: `床次 ${bedNo} 已存在，请换一个` });
 
   const plan = planBundles({
     colors, sizes, cells: b.cells || {},
@@ -202,6 +210,10 @@ router.post("/cut-orders", A.authRequired, A.managerRequired, async (req, res) =
   try {
     await conn.beginTransaction();
     const startTicket = await nextTicketRange(conn, plan.totalBundles);
+    if (await bedTaken(conn, style.id, bedNo)) {
+      await conn.rollback();
+      return res.status(400).json({ error: `床次 ${bedNo} 已存在，请换一个` });
+    }
 
     await insertOrder(conn, {
       id: orderId, style_id: style.id, bed_no: bedNo, doc_no: b.docNo || null, customer: b.customer || null,
@@ -239,7 +251,7 @@ router.get("/cut-orders", A.authRequired, async (req, res) => {
   const { kw, from, to, shipFrom, shipTo, styleId, styleKw, docKw, customerKw } = req.query;
   // 拼进 SQL 字符串前必须先取整：非数字会回落默认值，但 "2.5" 这种能转成数字的非整数
   // 不会，Math.min/max 夹逼完还是 2.5，拼出 "LIMIT 2.5" 直接 500
-  const limit = Math.floor(Math.min(200, Math.max(1, Number(req.query.limit) || 50)));
+  const limit = Math.floor(Math.min(300, Math.max(1, Number(req.query.limit) || 50)));
   const offset = Math.floor(Math.max(0, Number(req.query.offset) || 0));
   const where = ["o.deleted = 0"], args = [];
   if (styleId) { where.push("o.style_id = ?"); args.push(styleId); }
@@ -294,17 +306,7 @@ router.get("/cut-orders/:id", A.authRequired, async (req, res) => {
   const order = await orderWithStyle(req.params.id);
   if (!order) return res.status(404).json({ error: "裁床单不存在" });
   const bundles = await db.prepare("SELECT * FROM jj_cut_bundles WHERE order_id=? ORDER BY bundle_no ASC").all(order.id);
-  let processes = await db.prepare("SELECT * FROM jj_cut_order_processes WHERE order_id=? ORDER BY seq ASC").all(order.id);
-  // 工价隐藏必须在后端剥掉：前端隐藏只是不显示，抓包还能看到原文。
-  // 「配置信息」里关掉工价显示配置之后，工序上勾的隐藏就不生效了
-  if (!A.isManager(req.user) && (await getFlags()).hidePrice) {
-    processes = processes.map((p) => {
-      if (p.show_price === 0 || !visibleTo(p, req.user.role)) {
-        return Object.assign({}, p, { unit_price: null, prices: null });
-      }
-      return p;
-    });
-  }
+  const processes = await visibleProcs(req.user, order.id);
   res.json({ order, bundles, processes, summary: buildSummary(order, bundles) });
 });
 
@@ -313,9 +315,12 @@ const ORDER_PATCH_FIELDS = {
   docNo: "doc_no", customer: "customer", cutDate: "cut_date", shipDate: "ship_date",
   orderNo: "order_no", bedNote: "bed_note", ticketNote: "ticket_note", companyName: "company_name"
 };
-router.patch("/cut-orders/:id", A.authRequired, A.managerRequired, async (req, res) => {
+router.patch("/cut-orders/:id", A.authRequired, async (req, res) => {
   const order = await db.prepare("SELECT * FROM jj_cut_orders WHERE id=? AND deleted=0").get(req.params.id);
   if (!order) return res.status(404).json({ error: "裁床单不存在" });
+  const { cutDate, shipDate } = req.body;
+  if (cutDate !== undefined && !isDay(cutDate)) return res.status(400).json({ error: "请选择裁床日期" });
+  if (shipDate && !isDay(shipDate)) return res.status(400).json({ error: "交货日期不对" });
   const sets = [], args = [];
   for (const [k, col] of Object.entries(ORDER_PATCH_FIELDS)) {
     if (req.body[k] !== undefined) { sets.push(`${col}=?`); args.push(req.body[k] === "" ? null : req.body[k]); }
@@ -333,25 +338,28 @@ router.patch("/cut-orders/:id", A.authRequired, A.managerRequired, async (req, r
 });
 
 /* ---------------- 复制成新床次 ---------------- */
-router.post("/cut-orders/:id/copy", A.authRequired, A.managerRequired, async (req, res) => {
+router.post("/cut-orders/:id/copy", A.authRequired, async (req, res) => {
   const src = await db.prepare("SELECT * FROM jj_cut_orders WHERE id=? AND deleted=0").get(req.params.id);
   if (!src) return res.status(404).json({ error: "裁床单不存在" });
   const bedNo = Math.floor(Number(req.body && req.body.bedNo));
   if (!bedNo || bedNo < 1) return res.status(400).json({ error: "请填写新的床次" });
-  const dupBed = await db.prepare(
-    "SELECT id FROM jj_cut_orders WHERE style_id=? AND bed_no=? AND deleted=0").get(src.style_id, bedNo);
-  if (dupBed) return res.status(400).json({ error: `床次 ${bedNo} 已存在，请换一个` });
+  const cutDate = (req.body && req.body.cutDate) || src.cut_date;
+  if (!isDay(cutDate)) return res.status(400).json({ error: "请选择裁床日期" });
 
   const srcBundles = await db.prepare("SELECT * FROM jj_cut_bundles WHERE order_id=? ORDER BY bundle_no ASC").all(src.id);
-  const srcProcs = await db.prepare("SELECT * FROM jj_cut_order_processes WHERE order_id=? ORDER BY seq ASC").all(src.id);
+  const srcProcs = await db.prepare("SELECT * FROM jj_cut_order_processes WHERE order_id=? AND deleted=0 ORDER BY seq ASC").all(src.id);
   const newId = uid(), now = Date.now();
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
     // 菲票号必须重取：复制出来的是另一批实体票，跟原单的票不能同号
     const startTicket = await nextTicketRange(conn, srcBundles.length);
+    if (await bedTaken(conn, src.style_id, bedNo)) {
+      await conn.rollback();
+      return res.status(400).json({ error: `床次 ${bedNo} 已存在，请换一个` });
+    }
     await insertOrder(conn, Object.assign({}, src, {
-      id: newId, bed_no: bedNo, cut_date: (req.body && req.body.cutDate) || src.cut_date, created_by: req.user.id, created_at: now
+      id: newId, bed_no: bedNo, cut_date: cutDate, created_by: req.user.id, created_at: now
     }));
     await insertBundleRows(conn, srcBundles.map((b, i) => [uid(), newId, b.style_id, b.bundle_no, startTicket + i,
       b.color, b.size, b.qty, b.vat_no, b.note, now]));
@@ -369,7 +377,7 @@ router.post("/cut-orders/:id/copy", A.authRequired, A.managerRequired, async (re
 });
 
 /* ---------------- 软删 ---------------- */
-router.delete("/cut-orders/:id", A.authRequired, A.managerRequired, async (req, res) => {
+router.delete("/cut-orders/:id", A.authRequired, async (req, res) => {
   const order = await db.prepare("SELECT * FROM jj_cut_orders WHERE id=? AND deleted=0").get(req.params.id);
   if (!order) return res.status(404).json({ error: "裁床单不存在" });
   await db.prepare("UPDATE jj_cut_orders SET deleted=1 WHERE id=?").run(order.id);
@@ -385,7 +393,7 @@ router.delete("/cut-orders/:id", A.authRequired, A.managerRequired, async (req, 
 router.get("/cut-orders/:id/progress", A.authRequired, async (req, res) => {
   const order = await orderWithStyle(req.params.id);
   if (!order) return res.status(404).json({ error: "裁床单不存在" });
-  const processes = await db.prepare("SELECT * FROM jj_cut_order_processes WHERE order_id=? ORDER BY seq ASC").all(order.id);
+  const processes = await visibleProcs(req.user, order.id);
   const bundles = await db.prepare("SELECT * FROM jj_cut_bundles WHERE order_id=? ORDER BY bundle_no ASC").all(order.id);
   const pm = await progressMap(order.id);
   const pids = processes.map((p) => p.id);
@@ -416,7 +424,7 @@ router.get("/cut-orders/:id/progress", A.authRequired, async (req, res) => {
 router.get("/cut-orders/:id/process-progress", A.authRequired, async (req, res) => {
   const order = await db.prepare("SELECT * FROM jj_cut_orders WHERE id=? AND deleted=0").get(req.params.id);
   if (!order) return res.status(404).json({ error: "裁床单不存在" });
-  const processes = await db.prepare("SELECT * FROM jj_cut_order_processes WHERE order_id=? ORDER BY seq ASC").all(order.id);
+  const processes = await visibleProcs(req.user, order.id);
   const bundles = await db.prepare("SELECT * FROM jj_cut_bundles WHERE order_id=?").all(order.id);
   const pm = await progressMap(order.id);
 
@@ -452,7 +460,7 @@ router.get("/bundles/:id", A.authRequired, async (req, res) => {
   const bundle = await db.prepare("SELECT * FROM jj_cut_bundles WHERE id=?").get(req.params.id);
   if (!bundle) return res.status(404).json({ error: "菲票不存在" });
   const order = await orderWithStyle(bundle.order_id, false);
-  const processes = await db.prepare("SELECT * FROM jj_cut_order_processes WHERE order_id=? ORDER BY seq ASC").all(bundle.order_id);
+  const processes = await visibleProcs(req.user, bundle.order_id);
   const doneOf = await doneByProcess(bundle.id);
   const pids = processes.map((p) => p.id);
   const workDone = bundleWorkDone(pids, doneOf, bundle.qty);
@@ -470,20 +478,17 @@ router.get("/bundles/:id", A.authRequired, async (req, res) => {
 });
 
 /* ---------------- 按菲票号查扎（扫码打点用） ---------------- */
-// 工人只有票号，不知道属于哪张单；authRequired（非 managerRequired）——工人自己要用
+// 工人只有票号，不知道属于哪张单，所以人人能查
 router.get("/bundles/by-ticket/:ticketNo", A.authRequired, async (req, res) => {
   const bundle = await db.prepare("SELECT * FROM jj_cut_bundles WHERE ticket_no = ?").get(Number(req.params.ticketNo));
   if (!bundle) return res.status(404).json({ error: "找不到这张菲票" });
   const order = await orderWithStyle(bundle.order_id);
   if (!order) return res.status(400).json({ error: "这张菲票所属的裁床单已删除" });
-  const processes = await db.prepare(
-    "SELECT * FROM jj_cut_order_processes WHERE order_id=? ORDER BY seq ASC").all(bundle.order_id);
+  const processes = await visibleProcs(req.user, bundle.order_id);
   const doneOf = await doneByProcess(bundle.id);
-  // 工价对普通工人按 show_price / visible_roles 剥掉，跟裁床单详情一个口径
-  const mgr = A.isManager(req.user);
   res.json({ bundle, order, processes: processes.map((p) => ({
     id: p.id, name: p.name, seq: p.seq,
-    unit_price: (mgr || (p.show_price !== 0 && visibleTo(p, req.user.role))) ? p.unit_price : null,
+    unit_price: p.unit_price,
     show_price: p.show_price !== 0,
     done: doneOf[p.id] || 0, remaining: bundle.qty - (doneOf[p.id] || 0)
   })) });
@@ -500,7 +505,7 @@ async function recalcOrderTotals(orderId) {
 
 /* ---------------- 修改裁床件数 / 缸号 / 备注 ---------------- */
 // 改的是分母（裁了多少件），改到比已完成数还小会拒绝（避免"做了12件但只裁3件"）
-router.patch("/bundles/:id", A.authRequired, A.managerRequired, async (req, res) => {
+router.patch("/bundles/:id", A.authRequired, async (req, res) => {
   const bundle = await db.prepare("SELECT * FROM jj_cut_bundles WHERE id=?").get(req.params.id);
   if (!bundle) return res.status(404).json({ error: "菲票不存在" });
   const sets = [], args = [];
@@ -537,7 +542,7 @@ router.patch("/bundles/:id", A.authRequired, A.managerRequired, async (req, res)
 
 /* ---------------- 删除单独一扎（菲票） ---------------- */
 // 已经打过点的扎不让删：那等于把工人做过的活和工资一起抹掉
-router.delete("/bundles/:id", A.authRequired, A.managerRequired, async (req, res) => {
+router.delete("/bundles/:id", A.authRequired, async (req, res) => {
   const bundle = await db.prepare("SELECT * FROM jj_cut_bundles WHERE id=?").get(req.params.id);
   if (!bundle) return res.status(404).json({ error: "菲票不存在" });
 
@@ -621,7 +626,7 @@ router.get("/production/by-style", A.authRequired, async (req, res) => {
 /* ---------------- 打印数据 ---------------- */
 // 不服务端直出打印页：鉴权是 Bearer token，window.open 新窗口带不上，会 401。
 // 这里只给数据+二维码，前端渲染到 #print-root 再 window.print()
-router.get("/cut-orders/:id/print-data", A.authRequired, A.managerRequired, async (req, res) => {
+router.get("/cut-orders/:id/print-data", A.authRequired, async (req, res) => {
   const order = await orderWithStyle(req.params.id);
   if (!order) return res.status(404).json({ error: "裁床单不存在" });
 
@@ -643,7 +648,7 @@ router.get("/cut-orders/:id/print-data", A.authRequired, A.managerRequired, asyn
   }
   if (!bundles.length) return res.status(400).json({ error: "这个扎号范围里没有菲票" });
 
-  const processes = await db.prepare("SELECT * FROM jj_cut_order_processes WHERE order_id=? ORDER BY seq ASC").all(order.id);
+  const processes = await visibleProcs(req.user, order.id);
   // JJ: 前缀用于扫码时区分本系统的码（现场可能同时贴着客户的条码）
   const withQr = await Promise.all(bundles.map(async (b) =>
     Object.assign({}, b, { qrSvg: await qrSvg(`JJ:${b.ticket_no}`) })));
@@ -668,7 +673,7 @@ function buildMatrix(bundles) {
 }
 
 // ids = 裁床单 id，styleIds = 款式 id（选了款就把这些款下面的单全算上）
-router.get("/cut-stats", A.authRequired, A.managerRequired, async (req, res) => {
+router.get("/cut-stats", A.authRequired, async (req, res) => {
   const splitIds = (v) => String(v || "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 200);
   const ids = splitIds(req.query.ids), styleIds = splitIds(req.query.styleIds);
   if (!ids.length && !styleIds.length) return res.status(400).json({ error: "请先勾选要统计的裁床单或款式" });
@@ -717,11 +722,11 @@ router.get("/cut-stats", A.authRequired, A.managerRequired, async (req, res) => 
 });
 
 /* ---------------- 产量统计：一段时间里每个款扫了多少件、多少钱，展开看每道工序 ---------------- */
-router.get("/production/yield", A.authRequired, A.managerRequired, async (req, res) => {
+router.get("/production/yield", A.authRequired, async (req, res) => {
   const { from, to } = req.query;
   if (!from || !to) return res.status(400).json({ error: "缺少时间区间" });
-  const PROC = "COALESCE(cop.name, sp.name, pr.name)";
-  const PRICE = "COALESCE(s.unit_price, pr.unit_price, 0)";
+  const PROC = "COALESCE(cop.name, sp.name, p.name)";
+  const PRICE = "COALESCE(s.unit_price, p.unit_price, 0)";
   const rows = await db.prepare(`
     SELECT st.id AS style_id, st.code AS style_code, st.name AS style_name,
       ${PROC} AS process_name,
@@ -729,7 +734,7 @@ router.get("/production/yield", A.authRequired, A.managerRequired, async (req, r
     FROM jj_scan_records s
       LEFT JOIN jj_cut_order_processes cop ON cop.id = s.order_process_id
       LEFT JOIN jj_style_processes sp ON sp.id = s.process_id
-      LEFT JOIN jj_processes pr ON pr.id = s.process_id
+      LEFT JOIN jj_processes p ON p.id = s.process_id
       LEFT JOIN jj_styles st ON st.id = s.style_id
     WHERE s.date >= ? AND s.date <= ?
     GROUP BY st.id, st.code, st.name, ${PROC}
@@ -751,11 +756,14 @@ router.get("/production/yield", A.authRequired, A.managerRequired, async (req, r
     st.processes.push({ name: r.process_name || "自由打点", qty, amount, records: Number(r.records) || 0 });
   }
   const styles = [...byStyle.values()].sort((a, b) => b.qty - a.qty);
-  res.json({
-    from, to, styles,
-    total: { qty: styles.reduce((n, x) => n + x.qty, 0),
-      amount: Math.round(styles.reduce((n, x) => n + x.amount, 0) * 100) / 100 }
-  });
+  const total = { qty: styles.reduce((n, x) => n + x.qty, 0),
+    amount: Math.round(styles.reduce((n, x) => n + x.amount, 0) * 100) / 100 };
+  // 金额就是全厂工资，没有薪资权限的只给看件数
+  if (!A.can(req.user, "pay")) {
+    total.amount = null;
+    styles.forEach((x) => { x.amount = null; x.processes.forEach((p) => { p.amount = null; }); });
+  }
+  res.json({ from, to, styles, total });
 });
 
 module.exports = { router, completedByOrder, progressByOrders, nextTicketRange, insertProcessRows, styleProcSnapshot, fillMissingCovers };

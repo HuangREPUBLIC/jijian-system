@@ -5,14 +5,13 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const val = id => { const el = $(id); return el ? String(el.value).trim() : ""; };
-function todayStr() {
-  const d = new Date(), p = n => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-function monthStr() {
-  const d = new Date(), p = n => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}`;
-}
+// 今天是几号、几点打的点，一律按中国时间算，跟后端 server/daytime.js 一个口径：手机时区调错了，工资也不能记到别的日子
+const cnTime = (ms) => new Date((ms === undefined ? Date.now() : Number(ms) || 0) + 8 * 3600000);   // 只能用 getUTCxxx / toISOString 读
+const cnDay = (ms) => cnTime(ms).toISOString().slice(0, 10);
+const todayStr = () => cnDay();
+const monthStr = () => todayStr().slice(0, 7);
+// 往前推 n 天的日期字符串（含今天，所以 7 天是今天往前数第 7 天）
+const daysAgoStr = (n) => cnDay(Date.now() - (n - 1) * 86400000);
 // 日期字符串 2026-08-15 -> 2026年8月15日
 function fmtDate(v) {
   const m = String(v || "").match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
@@ -24,8 +23,8 @@ function fmtMonth(v) {
 }
 // 时间戳 -> 11月30日 19:21（用在已经按月筛过的列表里，不用再重复年份；同一天可能有好几条，要带时分）
 const fmtDayTime = (ms) => {
-  const d = new Date(Number(ms) || 0);
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${HHMM(ms)}`;
+  const d = cnTime(ms);
+  return `${d.getUTCMonth() + 1}月${d.getUTCDate()}日 ${HHMM(ms)}`;
 };
 
 const num = n => Math.round(Number(n || 0) * 100) / 100;
@@ -39,6 +38,9 @@ function money(n) {
   try { return "¥" + v.toLocaleString("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
   catch (e) { return "¥" + v.toFixed(2); }
 }
+// 单价最多 4 位小数（0.1176 不能显示成 0.12）；后端把藏起来的工价发成 null，显示「—」
+const price4 = (v) => Math.round((Number(v) || 0) * 10000) / 10000;
+const priceText = (v) => (v === null || v === undefined ? "—" : String(price4(v)));
 // 提示条。带 action 时右边多一个按钮（撤销），停留时间拉长到 5 秒——跟 Gmail/微信删除后的"撤销"一个做法
 function toast(s, sticky, action) {
   const m = $("msg");
@@ -116,8 +118,23 @@ function hl(text, q) {
   }
   return out + (open ? "</mark>" : "");
 }
-// 中文输入法拼音还在组字时不要触发搜索重绘（重绘会把输入框换掉，拼了一半的字直接没了）
-const IME_ATTRS = `oncompositionstart="A._ime=true" oncompositionend="A._ime=false;this.dispatchEvent(new Event('input'))"`;
+/* ---- 打字 ----
+ * typing.ime   正在用输入法拼字的框（拼音还没上屏）。浏览器没有 oncompositionstart 这种 HTML 属性，只能这样监听
+ * typing.dirty 打了字、还没触发 change 的框：重画时以框里的字为准，不能拿 state 里的旧值盖掉
+ * typing.committing 正在触发 change：值已经交出去了，这一次重画以 state 为准 */
+const typing = { ime: null, dirty: null, committing: false };
+document.addEventListener("compositionstart", (e) => { typing.ime = e.target; }, true);
+document.addEventListener("compositionend", (e) => {
+  typing.ime = null;
+  e.target.dispatchEvent(new Event("input", { bubbles: true }));   // 字上屏了，让搜索按最终的字再跑一次
+}, true);
+document.addEventListener("input", (e) => { typing.dirty = e.target; }, true);
+document.addEventListener("change", () => {
+  typing.dirty = null; typing.committing = true;
+  setTimeout(() => { typing.committing = false; }, 0);
+}, true);
+// 真的按了回车。选字时按的回车不算：Safari 那时 isComposing 已经是 false，只能靠 229 认
+const isEnter = (e) => e.key === "Enter" && !e.isComposing && e.keyCode !== 229;
 
 /* ---- 加载中用骨架屏，空状态带图标和下一步提示 ---- */
 function skeletonHtml(rows, card) {
@@ -137,24 +154,25 @@ const isManager = () => !!me() && !!me().canManage;
 const can = (id) => !!me() && (me().auths || []).includes(id);
 const roleLabelOf = u => u ? (u.roleLabel || (u.role === "admin" ? "工厂管理员" : "员工")) : "";
 
-// 防抖搜索框：中文输入法组字时不重绘（会打断输入），停顿后再重绘并把光标定位回原处。
+// 防抖搜索框：停顿后重绘，正在打字的框由 render() 原样留着（见 shell.js 的 graftMain）。
+// 拼字时多等一会儿：拼音还没上屏就去搜，只会闪一下「没有找到」。不能干脆不搜——安卓键盘打英文、数字也算在拼字
 // apply 先改 state，reload（可选）在重绘前跑一次异步请求，比如按关键词重新拉列表。
 function debouncedSearch(timerKey, elId, delay, apply, reload) {
   return (v) => {
-    if (A._ime) return;
     apply(v);
     clearTimeout(A[timerKey]);
     A[timerKey] = setTimeout(async () => {
       if (reload) await reload();
+      const had = document.activeElement === $(elId);
       render();
-      const el = $(elId); if (el) { el.focus(); el.setSelectionRange(v.length, v.length); }
-    }, delay);
+      const el = $(elId); if (had && el && document.activeElement !== el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+    }, typing.ime ? Math.max(delay, 900) : delay);
   };
 }
 
 /* ---------- 打点记录 ----------
  * 范围由后端按岗位定：计件工/临时工只看自己的点；分厂主管/管理员看全员，多一列"谁打的"和人员筛选。 */
-const HHMM = (ms) => { const d = new Date(ms), p = n => String(n).padStart(2, "0"); return `${p(d.getHours())}:${p(d.getMinutes())}`; };
+const HHMM = (ms) => cnTime(ms).toISOString().slice(11, 16);
 // 本月最后一天，薪资页日期区间的默认结束日
 const monthEndStr = (m) => {
   const mm = m || monthStr(), [y, n] = mm.split("-").map(Number);
@@ -165,16 +183,18 @@ const shortName = (s) => (s || "").length > 2 ? s.slice(-2) : (s || "");
 /* ---------- 导出 CSV ----------
  * 不引 xlsx 库：几百 KB 的依赖换一个 Excel 能直接打开的表格不值。
  * 必须带 UTF-8 BOM，否则 Excel 会按 GBK 解码，中文全是乱码。
- * 金额/件数写成裸数字（不带 ¥ 和千分位），Excel 才认成数值、能直接求和。 */
+ * 金额/件数写成裸数字（不带 ¥ 和千分位），Excel 才认成数值、能直接求和。
+ * 名字、备注这些是人填的，以 = + - @ 开头会被 Excel 当公式执行，前面垫一个单引号。 */
 function downloadCsv(filename, rows) {
   const cell = (v) => {
-    const s = v === null || v === undefined ? "" : String(v);
+    let s = v === null || v === undefined ? "" : String(v);
+    if (/^[=+\-@\t\r]/.test(s) && !/^-?\d+(\.\d+)?$/.test(s)) s = "'" + s;
     return /[",\r\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
   const text = "﻿" + rows.map((r) => r.map(cell).join(",")).join("\r\n");
   const url = URL.createObjectURL(new Blob([text], { type: "text/csv;charset=utf-8" }));
   const a = document.createElement("a");
-  a.href = url; a.download = filename;
+  a.href = url; a.download = filename.replace(/[\\/:*?"<>|]/g, "-");   // 款号里常有斜杠
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

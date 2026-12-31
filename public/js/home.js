@@ -59,7 +59,7 @@ function homeStatsHtml() {
 }
 // 早上好 / 下午好：打开 App 第一眼先叫名字，比一个光秃秃的数字亲切
 function greeting() {
-  const h = new Date().getHours();
+  const h = cnTime().getUTCHours();
   return h < 5 ? "夜深了" : h < 11 ? "早上好" : h < 13 ? "中午好" : h < 18 ? "下午好" : "晚上好";
 }
 

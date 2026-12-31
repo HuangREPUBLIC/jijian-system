@@ -93,10 +93,10 @@ async function call(method, path, token, body) {
   const proc2 = await call("POST", "/processes", aT, { name: "订立扣2", unit: "个", stdQty: 1800, hourQuota: 225 });
   ok(proc2.status === 200, "新增回归测试用的工序");
 
-  const scan1 = await call("POST", "/scan", wT, { processId: proc2.j.process.id, date: "2026-06-01", qty: 1085 });
-  ok(scan1.status === 200, "员工提交第一条打点");
-  const scan2 = await call("POST", "/scan", wT, { processId: proc2.j.process.id, date: "2026-06-01", qty: 850 });
-  ok(scan2.status === 200, "员工提交第二条打点");
+  const scan1 = await call("POST", "/scan", aT, { userId: huanId, processId: proc2.j.process.id, date: "2026-06-01", qty: 1085 });
+  ok(scan1.status === 200, "管理员替员工补第一条自由打点");
+  const scan2 = await call("POST", "/scan", aT, { userId: huanId, processId: proc2.j.process.id, date: "2026-06-01", qty: 850 });
+  ok(scan2.status === 200, "管理员替员工补第二条自由打点");
 
   ok((await call("POST", "/attendance", wT, { userId: huanId, date: "2026-06-01", hours: 8 })).status === 403, "计件工默认没有「录入考勤」权限");
   const attSet = await call("POST", "/attendance", aT, { userId: huanId, date: "2026-06-01", hours: 8 });
@@ -132,7 +132,7 @@ async function call(method, path, token, body) {
   // 薪资：计件单价工序 + 打点 -> 计件工资
   const proc3 = await call("POST", "/processes", aT, { name: "锁边", unit: "件", stdQty: 100, hourQuota: 12.5, unitPrice: 2 });
   ok(proc3.status === 200 && proc3.j.process.unit_price === 2, "新增带计件单价的工序");
-  await call("POST", "/scan", wT, { processId: proc3.j.process.id, date: "2026-06-02", qty: 30 });
+  await call("POST", "/scan", aT, { userId: huanId, processId: proc3.j.process.id, date: "2026-06-02", qty: 30 });
 
   const payrollMineBefore = await call("GET", "/payroll/mine?month=2026-06", wT);
   ok(payrollMineBefore.status === 200 && payrollMineBefore.j.pieceWage === 60, "计件工资 = 30件 × 2元 = 60元（无单价的工序不计入）");
@@ -384,6 +384,14 @@ async function call(method, path, token, body) {
   ok((await call("GET", "/join-requests", wT)).status === 403, "普通员工看不了申请列表");
   for (const p of ["/join-requests/", "/JOIN-requests", "/users/", "/operations/"])
     ok((await call("GET", p, wT)).status === 403, `换个写法也绕不过权限：${p}`);
+  // fetch 会把 # 和完整地址自动改掉，这几种要用 http 原样发
+  const rawGet = (p) => new Promise((done, bad) => {
+    const u = new URL(BASE);
+    require("http").get({ host: u.hostname, port: u.port, path: p, headers: { Authorization: "Bearer " + wT } }, (r) => { r.resume(); done(r.statusCode); }).on("error", bad);
+  });
+  for (const p of ["/api//users", "/api/users#", "http://x/api/users", "/api//payroll/summary?month=2026-06", "/api/payroll//summary?month=2026-06",
+    "/api//payroll/details?month=2026-06", "/api/operations#", "/api//cut-stats?ids=x"])
+    ok([403, 404].includes(await rawGet(p)), `网址多打斜杠、带 # 也绕不过权限：${p}`);
   ok((await call("POST", `/join-requests/${jr.id}/approve`, wT)).status === 403, "普通员工不能审核");
   ok((await call("POST", `/join-requests/${jr.id}/approve`, roT)).status === 403, "只读管理员不能审核");
   ok((await call("DELETE", `/join-requests/${jr.id}`, roT)).status === 403, "只读管理员不能拒绝申请");

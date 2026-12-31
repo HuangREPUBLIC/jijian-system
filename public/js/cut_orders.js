@@ -70,7 +70,7 @@ function vCutView() {
         + kv("总扎数", num(o.total_bundles)) + kv("总件数", num(o.total_qty)) + datesCell(o))}
       ${processes.length ? `<div class="sc-procline">
         <span class="sc-k">工序（${processes.length} 道）</span>
-        <span class="sc-v">${processes.map(p => esc(p.name) + (p.show_price ? ` ${num(p.unit_price)}元` : "")).join(" · ")}</span>
+        <span class="sc-v">${processes.map(p => esc(p.name) + (p.unit_price !== null ? ` ${priceText(p.unit_price)}元` : "")).join(" · ")}</span>
       </div>` : ""}
     </div></section>
 
@@ -169,8 +169,8 @@ function prodCutTableHtml() {
       <td class="num">${(co.prodPage - 1) * CUT_PAGE_SIZE + i + 1}</td>
       <td class="co-thumb">${styleThumbHtml(o.style_id, o.style_image)}</td>
       <td class="num">${esc(String(o.seq || "—"))}</td>
-      <td>${esc(o.style_code || "—")}</td>
-      <td>${esc(o.style_name || "—")}</td>
+      <td class="co-name">${esc(o.style_code || "—")}</td>
+      <td class="co-name">${esc(o.style_name || "—")}</td>
       <td class="num">${esc(String(o.bed_no))}</td>
       <td class="num">${num(o.total_qty)}</td>
       <td class="num">${num(o.completed_qty)}</td>
@@ -229,9 +229,9 @@ function vCutOrders() {
     <td>${o.source === "self" ? "自建" : esc(o.source)}</td>
     <td class="num">${esc(String(o.seq || "—"))}</td>
     <td class="num">${esc(String(o.bed_no))}</td>
-    <td>${esc(o.style_name || "—")}</td>
-    <td>${esc(o.style_code || "—")}</td>
-    <td>${esc(o.customer || "—")}</td>
+    <td class="co-name">${esc(o.style_name || "—")}</td>
+    <td class="co-name">${esc(o.style_code || "—")}</td>
+    <td class="co-name">${esc(o.customer || "—")}</td>
     <td class="num">${num(o.total_bundles)}</td>
     <td class="num">${num(o.total_qty)}</td>
     <td class="num">${esc(o.ship_date || "—")}</td>

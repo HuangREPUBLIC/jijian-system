@@ -9,7 +9,8 @@ const A = {};
 
 const TOKEN_KEY = "jj_token";
 
-let state = {
+// 退出登录时整个换成新的一份，上一个账号的任何数据都不会留给下一个人
+const freshState = () => ({
   token: localStorage.getItem(TOKEN_KEY) || null,
   me: null,
   users: null, roles: null,
@@ -36,7 +37,7 @@ let state = {
   home: { today: 0, mgr: null, emp: null },
   // 扫菲打点：ticketInput 是手输/扫出来的扎号或菲票号，bundle/bundleOrder/bundleProcs 是查到的那一扎
   // proxy: null = 给自己打点（底部「扫菲」tab）；非 null = 协助扫菲，替 proxy 这个人打点
-  scan: { date: todayStr(), records: null, eff: null, proxy: null, staff: null, logOpen: false,
+  scan: { records: null, eff: null, proxy: null, staff: null, logOpen: false,
     ticketInput: "", bundle: null, bundleOrder: null, bundleProcs: null, camOn: false, camMsg: "" },
   // 薪资列表：筛选是日期区间 + 员工/岗位/部门/床次/款式；month 跟着区间起点走，
   // 给结算记录、按裁床单看、计件明细几页共用。opts 是几个下拉的选项，只拉一次。
@@ -52,7 +53,7 @@ let state = {
   // 产量统计：默认看本月 1 号到今天；open 是展开了哪个款的工序明细
   yld: { from: monthStr() + "-01", to: todayStr(), data: null, open: "", page: 1 },
   // 两张薪资报表：按裁床单看 / 计件明细（月份跟 pay.month 共用）
-  rep: { orders: null, detail: null, status: "", kw: "", page: 1, userId: "",
+  rep: { orders: null, detail: null, status: "", kw: "", page: 1, userId: "", styleId: "",
     bedKw: "", styleKw: "",                      // 按裁床单查看的两个筛选框
     emp: null, empTotals: null, empKw: "" },     // 计件薪资明细：一个员工一行
   joins: null,                       // 待审核的入职申请
@@ -70,7 +71,8 @@ let state = {
   td: { tab: "design", list: null, defaultId: "", draft: null, sel: null },
   // 工序编辑器：款式表单里的「生产工序」段落和款式列表的「修改工序」页共用这份状态
   pe: null
-};
+});
+let state = freshState();
 let route = { v: "home", id: null };
 let showWelcome = false;        // 打开 App 时短暂展示的欢迎界面（logo/公司名称/计件跟踪）
 let modalState = null;

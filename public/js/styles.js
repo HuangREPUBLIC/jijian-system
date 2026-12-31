@@ -29,10 +29,7 @@ LOADERS.styleprocs = async () => {
     mode: (r.list[0] && r.list[0].price_mode) || "default",
     sizes: String(style.size || "").split(",").filter(Boolean),
     roles: roleRes.roles || [],
-    items: r.list.map((x) => ({
-      name: x.name, unitPrice: x.unit_price, dailyQuota: x.daily_quota, prices: x.prices || {},
-      showPrice: x.show_price !== false, visibleRoles: x.visible_roles || []
-    }))
+    items: r.list.map(procToPe)
   };
 };
 
@@ -62,10 +59,10 @@ function vStyles() {
     <td class="num">${(pg.page - 1) * LIST_PAGE_SIZE + i + 1}</td>
     <td class="co-thumb"><span class="sc-thumb-wrap">${styleThumbHtml(s.id, s.image, s.image_count)}
       ${s.image_count > 1 ? `<span class="sc-imgn num">${s.image_count}</span>` : ""}</span></td>
-    <td>${hl(s.code || "—", kw)}</td>
-    <td>${hl(s.name || "—", kw)}</td>
+    <td class="co-name">${hl(s.code || "—", kw)}</td>
+    <td class="co-name">${hl(s.name || "—", kw)}</td>
     <td class="num">${num(s.process_count || 0)}</td>
-    <td class="num">${Number(s.total_price || 0).toFixed(4)}</td>
+    <td class="num">${s.total_price === null ? "—" : Number(s.total_price || 0).toFixed(4)}</td>
     <td>${s.has_cutting === 0 ? "否" : "是"}</td>
     <td class="co-note">${esc(s.note || "—")}</td>
     <td class="num">${esc(fmtDayTime(s.created_at))}</td>
@@ -163,10 +160,7 @@ Object.assign(A, {
         mode: (r.list[0] && r.list[0].price_mode) || "default",
         sizes: String(s.size || "").split(",").filter(Boolean),
         roles: roleRes.roles || [],
-        items: r.list.map((x) => ({
-          name: x.name, unitPrice: x.unit_price, dailyQuota: x.daily_quota,
-          prices: x.prices || {}, showPrice: x.show_price !== false, visibleRoles: x.visible_roles || []
-        }))
+        items: r.list.map(procToPe)
       };
       formSnap.base = formSnap();
       render();
@@ -250,7 +244,7 @@ Object.assign(A, {
           onchange="A.toggleSyncPick('${o.id}',this.checked)">
         <div class="row-main">
           <div class="row-label">床次：${o.bed_no}</div>
-          <div class="row-sub">制单号 ${esc(o.doc_no || "—")} · 工序数 ${o.process_count} · 工价 ${num(o.total_price)}</div>
+          <div class="row-sub">制单号 ${esc(o.doc_no || "—")} · 工序数 ${o.process_count} · 工价 ${priceText(o.total_price)}</div>
           <div class="row-sub">裁单日期 ${esc(o.cut_date || "—")} · 已完成件数 ${num(o.completed_qty)}</div>
           <div class="pbar"><i style="width:${o.percent}%"></i></div>
         </div>
@@ -259,7 +253,8 @@ Object.assign(A, {
       title: "选择需要同步的裁床单", html, okText: "同步", onOk: () => {
         const ids = [...state.syncPick];
         if (!ids.length) { toast("至少选一张裁床单"); return false; }
-        run(() => api("POST", `/styles/${state.syncStyleId}/processes/sync`, { orderIds: ids }), `已同步 ${ids.length} 张裁床单`);
+        run(() => api("POST", `/styles/${state.syncStyleId}/processes/sync`, { orderIds: ids })).then((r) => r && toast(
+          `已同步 ${r.synced} 张裁床单${r.kept ? `；款式里去掉的工序有 ${r.kept} 道打过点，已停用，原来的打点记录还在` : ""}`));
         return true;
       }
     });
@@ -285,6 +280,8 @@ Object.assign(A, {
       if (draft.some(p => p.status === "processing")) return toast("图片还在处理，请稍等几秒再提交");
       if (draft.some(p => p.status === "error")) return toast("有图片处理失败了，点它重试或者删掉再提交");
       const images = draft.map(p => p.data);
+      // 现在就把工序收好：下面要等上传，等的时候人可能已经去改别的款了，再读 state.pe 就是那一款的工序
+      const pe = state.pe, items = A.peCollect();
       const body = {
         name: f.name, code: f.code, note: f.note || "",
         size: Object.keys(f.size).join(","), color: Object.keys(f.color).join(","), customer: f.customer
@@ -297,14 +294,22 @@ Object.assign(A, {
       }
       try {
         toast("保存中…", true);
-        const r = await api(f.id ? "PATCH" : "POST", f.id ? "/styles/" + f.id : "/styles", body);
-        const styleId = f.id || (r.style && r.style.id);
-        state.pe.styleId = styleId;
-        await api("PUT", `/styles/${styleId}/processes`, { items: A.peCollect() });
-        if (body.images) cacheFullImgs(styleId, images.filter(showable));
-        styleForm = null; state.pe = null; clearPhotoDraft(); formSnap.base = null;
-        await loadView("styles"); render(); toast("已保存");
-      } catch (e) { toast((e && e.error) || "保存失败"); }
+        // 只有新建权限的人，款式存上、工序没存上再点一次时不能走修改（会被拒），直接补工序
+        const r = f.id && !can("style.edit") ? null
+          : await api(f.id ? "PATCH" : "POST", f.id ? "/styles/" + f.id : "/styles", body);
+        // 款式已经存进去了，立刻记住编号：下面存工序万一失败，再点提交是接着改这一款，不会又建一款
+        const styleId = f.id = f.id || r.style.id;
+        if (body.images) { f.origImages = images; cacheFullImgs(styleId, images.filter(showable)); }
+        pe.styleId = styleId;
+        if (can("style.process")) await api("PUT", `/styles/${styleId}/processes`, { items });
+        if (styleForm === f) { styleForm = null; state.pe = null; clearPhotoDraft(); formSnap.base = null; }
+        if (route.v === "styles") { await loadView("styles"); render(); }
+        toast("已保存");
+      } catch (e) {
+        toast((e && e.error) || "保存失败");
+        // 款式可能已经建好了，列表先更新，点「取消」回去就看得到，不会再建一个同款号的
+        if (f.id) loadView("styles").catch(() => {});
+      }
     });
   },
   delStyle(id) {

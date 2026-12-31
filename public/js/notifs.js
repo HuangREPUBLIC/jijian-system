@@ -8,19 +8,17 @@ LOADERS.notifs = async () => {
 
 /* ---- 页面渲染 ---- */
 // 通知时间分级显示：刚刚 / x分钟前 / 今天 14:05 / 昨天 14:05 / 周三 14:05 / 今年 9月3日 / 往年 2025年9月3日
-const pad2 = n => String(n).padStart(2, "0");
-const dayStart = ms => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
 function fmtNotifTime(ms) {
   const now = Date.now(), diff = now - ms;
-  const d = new Date(ms), hm = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  const d = cnTime(ms), hm = HHMM(ms);
   if (diff < 60000) return "刚刚";
   if (diff < 3600000) return Math.floor(diff / 60000) + "分钟前";
-  const days = Math.round((dayStart(now) - dayStart(ms)) / 86400000);
+  const days = (Date.parse(cnDay(now)) - Date.parse(cnDay(ms))) / 86400000;
   if (days <= 0) return hm;
   if (days === 1) return "昨天 " + hm;
-  if (days < 7) return "周" + "日一二三四五六"[d.getDay()] + " " + hm;
-  if (d.getFullYear() === new Date(now).getFullYear()) return `${d.getMonth() + 1}月${d.getDate()}日`;
-  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+  if (days < 7) return "周" + "日一二三四五六"[d.getUTCDay()] + " " + hm;
+  const md = `${d.getUTCMonth() + 1}月${d.getUTCDate()}日`;
+  return d.getUTCFullYear() === cnTime(now).getUTCFullYear() ? md : `${d.getUTCFullYear()}年${md}`;
 }
 // 通知条目：铃铛面板、通知页、首页"最近动态"共用；有结构化字段时显示"谁 + 对象 + 改了什么"，老通知退回纯文本
 function notifItemHtml(n, opt) {

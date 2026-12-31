@@ -3,12 +3,13 @@
 const express = require("express");
 const { db, pool, uid } = require("../db");
 const A = require("../auth");
+const { logOp } = require("../oplog");
 const { notifyManagers } = require("../notify");
 const cutting = require("../routes_cutting");
 const { resolvePrice } = require("../pricing");
-const { cnToday } = require("../daytime");
+const { cnToday, isDay } = require("../daytime");
 const { wrapAsync } = require("../async_router");
-const { getFlags } = require("./shared");
+const { stripPrices } = require("./shared");
 
 const router = express.Router();
 wrapAsync(router, ["get", "post", "put", "patch", "delete", "all"]);
@@ -23,6 +24,7 @@ router.post("/scan", A.authRequired, async (req, res) => {
   const { ticketNo, orderId, bundleNo, orderProcessId, processId, styleId, userId } = req.body || {};
   // 日期按中国时区算，不能截 UTC 日期——凌晨 0-8 点会被算成"昨天"，跨月时错记工资月份
   const date = (req.body && req.body.date) || cnToday();
+  if (!isDay(date) || date > cnToday()) return res.status(400).json({ error: "打点日期不对" });
 
   let targetUserId = req.user.id;
   if (userId && userId !== req.user.id) {
@@ -30,7 +32,7 @@ router.post("/scan", A.authRequired, async (req, res) => {
     targetUserId = userId;
   }
   const actor = targetUserId === req.user.id ? req.user : await A.userById(targetUserId);
-  if (!actor) return res.status(400).json({ error: "员工不存在" });
+  if (!actor || actor.deleted) return res.status(400).json({ error: "员工不存在" });
 
   // 只传 orderId 或只传 bundleNo：不能掉进自由打点分支，报错会跟真正缺的东西对不上
   if (orderId !== undefined && bundleNo === undefined) {
@@ -42,14 +44,17 @@ router.post("/scan", A.authRequired, async (req, res) => {
 
   const isBundleScan = ticketNo !== undefined || (orderId !== undefined && bundleNo !== undefined);
   if (!isBundleScan) {
-    // —— 老的自由打点 ——
+    // —— 老的自由打点 —— 没有裁床件数兜底，填多少算多少钱，所以只给能代别人打点的人用
+    if (!A.canActAsAdmin(req.user)) return res.status(403).json({ error: "没有权限自由打点，请扫菲票" });
     if (!processId || req.body.qty === undefined) return res.status(400).json({ error: "缺少工序/数量" });
     const proc = await db.prepare("SELECT * FROM jj_processes WHERE id = ? AND deleted = 0").get(processId);
     if (!proc) return res.status(400).json({ error: "工序不存在" });
+    const freeQty = Number(req.body.qty);
+    if (!(freeQty > 0 && Number.isFinite(freeQty))) return res.status(400).json({ error: "件数要大于 0" });
     const id = uid();
     await db.prepare(
       "INSERT INTO jj_scan_records(id,user_id,style_id,process_id,date,qty,created_at) VALUES(?,?,?,?,?,?,?)")
-      .run(id, targetUserId, styleId || null, processId, date, Number(req.body.qty), Date.now());
+      .run(id, targetUserId, styleId || null, processId, date, freeQty, Date.now());
     return res.json({ record: await db.prepare("SELECT * FROM jj_scan_records WHERE id=?").get(id) });
   }
 
@@ -62,7 +67,7 @@ router.post("/scan", A.authRequired, async (req, res) => {
   const order = await db.prepare("SELECT * FROM jj_cut_orders WHERE id=? AND deleted=0").get(bundle.order_id);
   if (!order) return res.status(400).json({ error: "这张菲票所属的裁床单已删除" });
 
-  const proc = await db.prepare("SELECT * FROM jj_cut_order_processes WHERE id=? AND order_id=?")
+  const proc = await db.prepare("SELECT * FROM jj_cut_order_processes WHERE id=? AND order_id=? AND deleted=0")
     .get(orderProcessId, bundle.order_id);
   if (!proc) return res.status(400).json({ error: "工序不存在或不属于这张裁床单" });
 
@@ -72,13 +77,19 @@ router.post("/scan", A.authRequired, async (req, res) => {
   let id, qty, unitPrice, remaining;
   try {
     await conn.beginTransaction();
-    await conn.query("SELECT * FROM jj_cut_bundles WHERE id = ? FOR UPDATE", [bundle.id]);
+    // 件数和工序都以锁住之后读到的为准：刚才那一下可能有人正在改裁床件数、同步工序
+    const [[locked]] = await conn.query("SELECT qty FROM jj_cut_bundles WHERE id = ? FOR UPDATE", [bundle.id]);
+    const [[procNow]] = await conn.query("SELECT id FROM jj_cut_order_processes WHERE id = ? AND deleted = 0 LOCK IN SHARE MODE", [proc.id]);
+    if (!locked || !procNow) {
+      await conn.rollback();
+      return res.status(400).json({ error: "这张菲票或工序刚被改过，请重新扫一次" });
+    }
 
     const [doneRows] = await conn.query(
       "SELECT COALESCE(SUM(qty),0) AS done FROM jj_scan_records WHERE bundle_id=? AND order_process_id=?",
       [bundle.id, proc.id]);
     const done = Number(doneRows[0].done) || 0;
-    const left = bundle.qty - done;
+    const left = locked.qty - done;
     if (left <= 0) {
       await conn.rollback();
       return res.status(400).json({ error: `扎号 ${bundle.bundle_no} 的「${proc.name}」已经做完了` });
@@ -113,10 +124,10 @@ router.post("/scan", A.authRequired, async (req, res) => {
     conn.release();
   }
 
-  res.json({
-    record: await db.prepare("SELECT * FROM jj_scan_records WHERE id=?").get(id),
-    bundle, remaining
-  });
+  const row = await db.prepare("SELECT * FROM jj_scan_records WHERE id=?").get(id);
+  const [record] = await recordPrices(req.user,
+    [Object.assign(row, { show_price: proc.show_price, visible_roles: proc.visible_roles })]);
+  res.json({ record, bundle, remaining });
 
   // 响应后异步处理通知（不拖慢扫码响应）：整扎某工序做完才发通知（不逐笔发，避免刷屏），
   // 整单到 100% 再发完工通知
@@ -144,6 +155,13 @@ router.post("/scan", A.authRequired, async (req, res) => {
   })();
 });
 
+// 打点记录上的单价就是工资：别人的只有管薪资的人能看，自己的按工序「显示价格」来
+async function recordPrices(user, rows) {
+  if (A.can(user, "pay")) return rows;
+  if (rows.some((r) => r.user_id !== user.id)) return rows.map((r) => Object.assign(r, { unit_price: null }));
+  return stripPrices(user, rows);
+}
+
 router.get("/scan", A.authRequired, async (req, res) => {
   const { date } = req.query;
   let userId = req.query.userId;
@@ -151,7 +169,7 @@ router.get("/scan", A.authRequired, async (req, res) => {
   if (userId !== req.user.id && !A.isManager(req.user)) return res.status(403).json({ error: "没有权限查看他人记录" });
   // 带出可读的工序名：扫扎产生的记录 process_id 指向 jj_style_processes，
   // 在 jj_processes 里没有对应行，只查工序模板的话前端只能显示一串 id。
-  const SEL = `SELECT r.*, cop.name AS cop_name, sp.name AS sp_name, p.name AS proc_name,
+  const SEL = `SELECT r.*, cop.name AS cop_name, cop.show_price, cop.visible_roles, sp.name AS sp_name, p.name AS proc_name,
       b.bundle_no, b.ticket_no, b.color, b.size
     FROM jj_scan_records r
     LEFT JOIN jj_cut_order_processes cop ON cop.id = r.order_process_id
@@ -162,7 +180,7 @@ router.get("/scan", A.authRequired, async (req, res) => {
   const rows = date
     ? await db.prepare(SEL + " AND r.date = ? ORDER BY r.created_at DESC").all(userId, date)
     : await db.prepare(SEL + " ORDER BY r.created_at DESC LIMIT 200").all(userId);
-  res.json({ records: rows.map((r) => Object.assign(r, {
+  res.json({ records: (await recordPrices(req.user, rows)).map((r) => Object.assign(r, {
     process_name: r.cop_name || r.sp_name || r.proc_name || null
   })) });
 });
@@ -171,7 +189,11 @@ router.delete("/scan/:id", A.authRequired, async (req, res) => {
   const r = await db.prepare("SELECT * FROM jj_scan_records WHERE id=?").get(req.params.id);
   if (!r) return res.status(404).json({ error: "记录不存在" });
   if (r.user_id !== req.user.id && !A.isManager(req.user)) return res.status(403).json({ error: "没有权限删除" });
-  await db.prepare("DELETE FROM jj_scan_records WHERE id=?").run(r.id);
+  // 已经结算的不能删：删掉再扫一次，同一扎的钱就发两遍。条件写在 DELETE 里，跟正在结算的人不会撞上
+  const gone = await db.prepare("DELETE FROM jj_scan_records WHERE id=? AND settle_id IS NULL").run(r.id);
+  if (!gone.affectedRows) return res.status(400).json({ error: "这条打点已经结算了，要先取消那笔结算才能删" });
+  const who = await A.userById(r.user_id);
+  await logOp(req.user.id, `删除打点：${who ? who.name : "已删除的员工"} ${r.date} ${round2(r.qty)}件`, "scan");
   res.json({ ok: true });
 });
 
@@ -184,7 +206,7 @@ router.get("/scan-all", A.authRequired, async (req, res) => {
   const onlyUserId = seeAll ? (req.query.userId || null) : req.user.id;
 
   const SEL = `SELECT s.*, u.name AS user_name, u.role AS user_role,
-      cop.name AS cop_name, cop.show_price, sp.name AS sp_name, p.name AS proc_name,
+      cop.name AS cop_name, cop.show_price, cop.visible_roles, sp.name AS sp_name, p.name AS proc_name,
       b.bundle_no, b.ticket_no, b.color, b.size,
       st.code AS style_code, st.name AS style_name, o.bed_no
     FROM jj_scan_records s
@@ -208,14 +230,12 @@ router.get("/scan-all", A.authRequired, async (req, res) => {
   const rows = await db.prepare(
     SEL + where.join(" AND ") + " ORDER BY s.created_at DESC LIMIT " + (date ? 500 : 300)).all(...args);
 
-  const hide = !seeAll && (await getFlags()).hidePrice;
   res.json({
     scope: seeAll ? "all" : "mine",
-    records: rows.map((r) => Object.assign(r, {
+    records: (await recordPrices(req.user, rows)).map((r) => Object.assign(r, {
       process_name: r.cop_name || r.sp_name || r.proc_name || "自由打点",
-      // 工序上关了"显示工价"就连带不报金额，跟打点页/菲票上的口径保持一致
-      // （「配置信息」里关掉工价显示配置之后这条隐藏就不生效）
-      amount: (hide && r.show_price === 0) ? null
+      // 单价藏起来的，金额也不报：拿金额除以件数就倒推出来了
+      amount: r.unit_price === null && !A.can(req.user, "pay") ? null
         : Math.round((Number(r.qty) || 0) * (Number(r.unit_price) || 0) * 100) / 100
     }))
   });

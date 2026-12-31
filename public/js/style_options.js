@@ -38,7 +38,7 @@ function optPickerHtml(type) {
   // 按钮变灰时必须说清楚为什么，否则用户只看到灰按钮，不知道是自己没输还是重名了。
   // 提示里回显列表中的原文（输 xl 时说的是「XL」），才对得上下面要点的那一行
   const hint = dup ? `「${esc(dup)}」已经有了，在下面点它就能选` : "";
-  return `<div class="field optbox${ui.open ? " open" : ""}">
+  return `<div class="field optbox${ui.open ? " open" : ""}" data-opt="${type}">
     <span>${esc(meta.label)}${meta.multi ? "（可多选）" : ""}</span>
     <div class="opt-chips">
       ${sel.length ? sel.map((v) => `<span class="chip on">${esc(v)}<button class="chip-x" type="button"
@@ -48,14 +48,14 @@ function optPickerHtml(type) {
     </div>
     ${ui.open ? `<div class="opt-panel">
       <div class="opt-add-row">
-        <input class="in opt-search" placeholder="${esc(meta.ph)}" value="${esc(ui.kw)}"
+        <input class="in opt-search" id="opt-kw-${type}" placeholder="${esc(meta.ph)}" value="${esc(ui.kw)}"
           oninput="A.optSearch('${type}',this.value)"
-          onkeydown="if(event.key==='Enter'&&!event.isComposing&&!A._ime){event.preventDefault();A.optCreate('${type}')}"
-          autocomplete="off" enterkeyhint="done" ${IME_ATTRS}>
+          onkeydown="if(isEnter(event)){event.preventDefault();A.optCreate('${type}')}"
+          autocomplete="off" enterkeyhint="done">
         <button class="btn mini opt-add" type="button" onclick="A.optCreate('${type}')"
           ${kw && !dup ? "" : "disabled"}>＋ 新增</button>
       </div>
-      ${hint ? `<p class="opt-hint">${hint}</p>` : ""}
+      <p class="opt-hint" ${hint ? "" : "hidden"}>${hint}</p>
       <div class="opt-list">
         ${cand.length ? cand.map((v) => `<div class="opt-row${sel.includes(v) ? " on" : ""}"
             onclick="A.optToggle('${type}','${jsArg(v)}')">
@@ -74,12 +74,13 @@ function optPickerHtml(type) {
 /* ---- 按钮动作（onclick 里的 A.xxx） ---- */
 Object.assign(A, {
   optOpen(type) { A.syncStyleForm(); const u = state.optUI[type]; u.open = !u.open; u.kw = ""; render(); },
+  // 只换下面的候选和提示，不动输入框：每打一个字就重画整页会打断中文输入
   optSearch(type, kw) {
-    if (A._ime) return;
-    A.syncStyleForm();
-    state.optUI[type].kw = kw; render();
-    const el = document.querySelector(".optbox.open .opt-search");
-    if (el) { el.focus(); el.setSelectionRange(kw.length, kw.length); }
+    state.optUI[type].kw = kw;
+    const box = document.querySelector(`.optbox[data-opt="${type}"]`), t = document.createElement("template");
+    t.innerHTML = optPickerHtml(type);
+    [".opt-hint", ".opt-list"].forEach((q) => box.querySelector(q).replaceWith(t.content.querySelector(q)));
+    box.querySelector(".opt-add").disabled = t.content.querySelector(".opt-add").disabled;
   },
   optToggle(type, encV) {
     const v = decodeURIComponent(encV);
@@ -114,6 +115,7 @@ Object.assign(A, {
         if (type === "customer") { f.customer = value; state.optUI[type].open = false; }
         else (type === "size" ? f.size : f.color)[value] = true;
         state.optUI[type].kw = "";
+        const el = $("opt-kw-" + type); if (el) el.value = "";
         render(); toast("已新增");
       } catch (e) { toast((e && e.error) || "新增失败"); }
     });

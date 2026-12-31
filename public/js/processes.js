@@ -37,7 +37,6 @@ function vProcesses() {
         <button class="btn ghost block" onclick="A.tplCancel()">取消</button></div></section>`;
   }
 
-  const PRICE_MODES = { default: "默认单价", size: "分码单价", role: "分岗位单价" };
   const ed = can("tpl.edit");
   const totalProcs = (list || []).reduce((n, t) => n + t.items.length, 0);
   const head = `<section class="group"><div class="sum-bar">
@@ -52,14 +51,13 @@ function vProcesses() {
 
   const COLS = ["序号", "模板名称", "模板模式", "工序数", "工价合计(元)", "操作"];
   const row = (t, i) => {
-    const total = t.items.reduce((n, it) => n + (Number(it.unitPrice) || 0), 0);
-    const mode = PRICE_MODES[(t.items[0] && t.items[0].priceMode) || "default"] || "默认单价";
+    const mode = (PRICE_MODES.find(([k]) => k === (t.items[0] && t.items[0].priceMode)) || PRICE_MODES[0])[1];
     return `<tr>
       <td class="num">${i + 1}</td>
       <td>${esc(t.name)}${t.isDefault ? ` <span class="tag ok">默认</span>` : ""}</td>
       <td>${esc(mode)}</td>
       <td class="num">${num(t.items.length)}</td>
-      <td class="num">${num(total)}</td>
+      <td class="num">${priceText(priceSum(t.items))}</td>
       <td class="pay-ops">
         <button class="act-btn ghost" onclick="A.tplEdit('${t.id}')">${ed ? "编辑" : "查看"}</button>
         ${ed && !t.isDefault ? `<button class="act-btn ghost" onclick="A.tplSetDefault('${t.id}')">默认</button>` : ""}

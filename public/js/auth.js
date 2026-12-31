@@ -17,7 +17,7 @@ function vJoin() {
         <input id="jn-phone" inputmode="tel" autocomplete="username" maxlength="11" placeholder="11 位，以后用它登录"></label>
       <label class="lg-field"><span>设置密码</span>
         <input id="jn-pass" type="password" autocomplete="new-password" placeholder="至少 4 位"
-          onkeydown="if(event.key==='Enter')A.join()"></label>
+          onkeydown="if(isEnter(event))A.join()"></label>
     </div>
     <button class="btn block login-btn" onclick="A.join()">提交申请</button>
     <button class="btn ghost block install-cta" onclick="A.setJoinMode(false)">已有账号，去登录</button>
@@ -37,7 +37,7 @@ function vLogin() {
         <input id="lg-phone" inputmode="tel" autocomplete="username" placeholder="请输入手机号"></label>
       <label class="lg-field"><span>密码</span>
         <input id="lg-pass" type="password" autocomplete="current-password" placeholder="请输入密码"
-          onkeydown="if(event.key==='Enter')A.login()"></label>
+          onkeydown="if(isEnter(event))A.login()"></label>
     </div>
     <button class="btn block login-btn" onclick="A.login()">登 录</button>
     <button class="btn ghost block install-cta" onclick="A.setJoinMode(true)">新员工？申请加入</button>
@@ -97,24 +97,22 @@ Object.assign(A, {
   logout() {
     modal({
       title: "退出登录？", body: "下次需要重新输入手机号和密码。", danger: true, okText: "退出",
-      onOk: () => A.forceLogout()
+      // 先退订推送再清登录：不然下一个用这台手机的人会一直收到上一个人的通知。网不好最多等 3 秒
+      onOk: () => {
+        Promise.race([pushOff().catch(() => {}), new Promise(r => setTimeout(r, 3000))]).then(() => A.forceLogout());
+        return true;
+      }
     });
   },
   // 登录状态不过期：只有这里（主动退出）和后端返回 401 时才会清掉本地 token
   forceLogout() {
     stopNotifPoll();
     if (state.scan.camOn) A.stopCamera();
-    state.token = null; state.me = null;
-    // 把上一个账号的数据一并清掉，换账号登录时不会先闪一下别人的数据
-    state.users = state.joins = state.roles = state.processes = state.styles = state.styleOptions = null;
-    state.home = { today: 0 };
-    state.notif = { unread: 0, list: null, recent: null };
-    state.scan.records = state.scan.eff = state.scan.staff = null;
-    state.pay.list = state.pay.mine = null; state.pay.editing = "";
-    styleForm = null; clearPhotoDraft(); state.tplEditing = null;
+    localStorage.removeItem(TOKEN_KEY);
+    state = freshState(); navSeq++;
+    styleForm = null; clearPhotoDraft(); $("print-root").innerHTML = "";
     lightbox = null; renderLightbox(); modalState = null; renderModal();
     fullImgCache.clear();
-    localStorage.removeItem(TOKEN_KEY);
     route = { v: "home", id: null };
     H.exec(() => history.replaceState({ v: "home", id: null, depth: 0 }, "", "/"));
     render();

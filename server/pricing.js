@@ -29,4 +29,7 @@ function visibleTo(proc, role) {
   return list.includes(role);
 }
 
-module.exports = { resolvePrice, visibleTo, parsePrices };
+// 这道工序的工价要不要对这个岗位藏起来（关了「显示价格」，或者岗位不在可见名单里）
+const priceHidden = (proc, role) => proc.show_price === 0 || proc.show_price === false || !visibleTo(proc, role);
+
+module.exports = { resolvePrice, visibleTo, priceHidden, parsePrices };
